@@ -11,6 +11,7 @@ import { STAGES, FINDING_LABEL } from "../../data/store";
 import { fmtDate, fmtDateTime, fmtNum, fmtPct, parseCsv, DEMO_NOW, DAY } from "../../lib/core";
 import { validateEvent, FIELDS, EVENT_TYPES, SAMPLE_JSON, SCHEMA_VERSION } from "../../../shared/eventSchema.js";
 import type { RoleId } from "../../data/types";
+import { EncompassPanel } from "./connector";
 
 // ---------------- Reports & examinations ----------------
 export function ReportsPage() {
@@ -117,11 +118,12 @@ export function IntegrationsPage() {
   return <div className="page">
     <PageHeader title="Integration Center" sub="How LendTrace receives evidence from external systems. All connectors in this demo are simulated; LendTrace cannot observe activity in systems that are not connected." />
     <Callout tone="sim" title="Simulated integrations">No real financial institution, loan origination system or AI provider is connected. Simulated feeds, file imports and the sample API demonstrate the ingestion architecture with synthetic data.</Callout>
-    <Tabs value={tab} onChange={setTab} tabs={[{ id: "connections", label: "Connections & health" }, { id: "simulator", label: "AI activity simulator" }, { id: "import", label: "CSV / JSON import" }, { id: "api", label: "Ingestion API" }, { id: "history", label: "Ingestion history" }]} />
+    <Tabs value={tab} onChange={setTab} tabs={[{ id: "connections", label: "Connections & health" }, { id: "simulator", label: "AI activity simulator" }, { id: "import", label: "CSV / JSON import" }, { id: "api", label: "Ingestion API" }, { id: "encompass", label: "Encompass connector (server)" }, { id: "history", label: "Ingestion history" }]} />
     {tab === "connections" && <Connections />}
     {tab === "simulator" && <Simulator />}
     {tab === "import" && <Importer />}
     {tab === "api" && <ApiDocs />}
+    {tab === "encompass" && <EncompassPanel />}
     {tab === "history" && <Card pad={false}><Table rows={app.s.importBatches} rowKey={(b) => b.id} dense cols={[{ key: "id", label: "Batch", render: (b) => <Mono>{b.id}</Mono> }, { key: "at", label: "When", render: (b) => fmtDateTime(b.at) }, { key: "by", label: "By", render: (b) => <Emp id={b.by} /> }, { key: "f", label: "Format", render: (b) => b.format.toUpperCase() }, { key: "n", label: "File", render: (b) => b.fileName }, { key: "r", label: "Received", align: "right", render: (b) => b.received }, { key: "a", label: "Accepted", align: "right", render: (b) => b.accepted }, { key: "x", label: "Rejected", align: "right", render: (b) => b.rejected }, { key: "d", label: "Duplicates", align: "right", render: (b) => b.duplicates }]} /></Card>}
   </div>;
 }
@@ -205,17 +207,16 @@ function ApiDocs() {
     finally { setBusy(false); }
   };
   return <div className="stack">
-    <Card title="POST /api/ingest" sub="Serverless endpoint (Vercel function). Validates events with the same schema as the importer, enforces an ingestion role server-side, detects in-batch duplicates and returns SHA-256 content hashes.">
-      <Callout tone="sim">Prototype endpoint: stateless and unauthenticated beyond a demo role header. It does not persist events or accept real data. Production would require mutual TLS or signed requests, tenant-scoped API keys, rate limiting and a durable queue.</Callout>
+    <Card title="POST /api/ingest" sub="Serverless endpoint (Vercel function). Authenticated with a per-tenant API key; accepted events are appended to the tenant's hash-chained ledger in Postgres through a least-privilege database role, with row-level security.">
+      <Callout tone="sim">With an API key, events are stored (synthetic data only). The buttons below use the demo path instead: no key, validated and hashed but not stored, so no credential ever sits in this page. Keys are created by an operator in the database and only their SHA-256 hash is kept.</Callout>
       <pre className="code">{`curl -X POST ${origin}/api/ingest \\
   -H "content-type: application/json" \\
-  -H "x-lendtrace-role: integration" \\
-  -H "x-lendtrace-tenant: crfcu" \\
+  -H "authorization: Bearer lt_<prefix>_<secret>" \\
   -d '${JSON.stringify({ events: [SAMPLE_JSON[0]] })}'`}</pre>
       <div className="row gap-s wrap"><Btn kind="primary" disabled={busy} onClick={() => call("integration")}>Send sample as integration</Btn><Btn disabled={busy} onClick={() => call("underwriter")}>Send as underwriter (expect 403)</Btn><Btn kind="ghost" onClick={async () => { try { const r = await fetch("/api/health"); setOut(`HTTP ${r.status}\n` + JSON.stringify(await r.json(), null, 2)); } catch (e) { setOut(String(e)); } }}>GET /api/health</Btn><Btn kind="ghost" onClick={async () => { try { const r = await fetch("/api/schema"); setOut(`HTTP ${r.status}\n` + JSON.stringify(await r.json(), null, 2).slice(0, 3000)); } catch (e) { setOut(String(e)); } }}>GET /api/schema</Btn></div>
       {out && <pre className="code">{out}</pre>}
     </Card>
-    <Card title="Webhook pattern (design)"><ol className="steps sm"><li>Source system (LOS, AUS, AI vendor) posts signed JSON events to a tenant-specific endpoint.</li><li>Ingestion validates schema, checks idempotency key (eventId) and source registration, and returns 202 with event hashes.</li><li>Accepted events are queued, hash-chained per tenant and written to append-only storage; rejections return field-level errors.</li><li>Coverage monitoring reconciles received events against expected events per application and raises gaps.</li></ol></Card>
+    <Card title="Webhook pattern (implemented for Encompass, mock mode)"><ol className="steps sm"><li>Encompass posts a signed notification (Elli-Signature, HMAC-SHA256) to /api/encompass/webhook.</li><li>The signature, timestamp, schema and instance are checked; the event id makes delivery idempotent; the receipt is stored and a job queued, and the endpoint answers 202 immediately.</li><li>A worker fetches the authoritative loan data from the Encompass API (allowlisted host only), maps it to LendTrace events and appends them to the tenant's hash-chained ledger. Failures retry with backoff, then go to a dead-letter table.</li><li>A reconciliation job compares Encompass's event history with what was received and backfills gaps. See the Encompass connector (server) tab.</li></ol></Card>
   </div>;
 }
 
@@ -271,16 +272,16 @@ function DataPanel() {
 }
 function Security() {
   const rows: [string, string, string][] = [
-    ["Role-based access control", "Implemented (prototype)", "Permission checks in the action layer and route guards; ingestion API enforces role header server-side."],
+    ["Role-based access control", "Implemented (prototype)", "Permission checks in the action layer and route guards. Server APIs use per-tenant API keys with roles; database access uses least-privilege roles."],
     ["Protected monitoring data segregation", "Implemented (prototype)", "Visible only to compliance and audit roles; never used by decision logic or the simulated models."],
-    ["Append-only records & corrections", "Implemented (application level)", "No edit/delete path; corrections append linked events."],
-    ["Tamper-evident hash chain", "Implemented (application level)", "SHA-256 chain with verification; not immutable storage."],
+    ["Append-only records & corrections", "Implemented (server + app)", "Server ledger in Postgres: no UPDATE/DELETE privileges plus rejecting triggers; corrections append new events."],
+    ["Tamper-evident hash chain", "Implemented (server + app)", "Hashes computed inside the database; verifier plus MAC-signed checkpoints. Not WORM storage."],
     ["Access & activity logging", "Implemented", "User actions appended to the ledger and activity log."],
     ["Synthetic data only", "Implemented", "No real borrower data, SSNs, credit reports or account numbers."],
-    ["Authentication / SSO", "Not implemented", "Demo role switcher only. Production: SAML/OIDC SSO, MFA, session controls."],
-    ["Tenant isolation", "Simulated", "Separate datasets per institution in the browser. Production: row-level security and per-tenant keys."],
-    ["Encryption in transit / at rest", "Partial", "HTTPS via Vercel. No server-side storage of user data in the prototype."],
-    ["Secrets management", "N/A in prototype", "No secrets required; production would use a managed secret store."],
+    ["Authentication / SSO", "Partial", "Machine access: hashed, revocable per-tenant API keys. People: demo role switcher only; production needs SAML/OIDC SSO with phishing-resistant MFA."],
+    ["Tenant isolation", "Implemented (server)", "Postgres row-level security on every tenant table, tenant set from the credential; per-tenant pseudonym keys. Browser demo datasets remain separate per institution."],
+    ["Encryption in transit / at rest", "Partial", "HTTPS; verified TLS to the database; storage encrypted by the provider; sensitive fields AES-256-GCM in the application. Keys are env-held, not KMS."],
+    ["Secrets management", "Partial", "Vercel sensitive environment variables; one master key stretched with HKDF into purpose-bound keys. Production target: managed KMS and rotation."],
     ["Backups, retention & legal holds", "Designed / partially simulated", "Legal hold flags on cases; retention schedules documented; deletion workflow planned."],
   ];
   return <Card title="Security posture — prototype vs. production" pad={false}><table className="tbl"><thead><tr><th>Control</th><th>Status</th><th>Notes</th></tr></thead><tbody>{rows.map(([a, b, c]) => <tr key={a}><td>{a}</td><td><Badge tone={b.startsWith("Implemented") ? "indigo" : b.startsWith("Not") ? "red" : "amber"}>{b}</Badge></td><td className="sm">{c}</td></tr>)}</tbody></table><p className="pad xs muted">This prototype is not production-secure, not legally compliant by itself, not regulatory-approved and not SOC 2 certified.</p></Card>;
