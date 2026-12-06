@@ -19,7 +19,7 @@ export default async function handler(req, res) {
     mode: cfg.encompass.mode === "mock" ? "prototype (synthetic data, mock Encompass)" : "live Encompass connector",
     database,
     connector: { mode: cfg.encompass.mode, enabledByEnv: cfg.encompass.enabledByEnv },
-    secretsConfigured: { masterKey: cfg.hasMasterKey },
+    secretsConfigured: { masterKey: cfg.hasMasterKey, cronSecret: Boolean(process.env.CRON_SECRET && process.env.CRON_SECRET.length >= 16) },
     demoMode: cfg.demoMode,
     time: new Date().toISOString(),
   });
