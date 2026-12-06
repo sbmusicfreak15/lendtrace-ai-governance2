@@ -1,6 +1,6 @@
 # LendTrace — AI governance, audit & fair lending oversight for lenders
 
-> **Portfolio prototype.** All institutions, people, vendors and applicants are fictional. Integrations are simulated. Not legal advice, not a compliance certification, not production-secure.
+> **Portfolio prototype.** All institutions, people, vendors and applicants are fictional. The Encompass connector runs against a mock of ICE's published API; other integrations are simulated. Not legal advice, not a compliance certification, not production-secure.
 
 LendTrace is an independent, vendor-neutral **system of record for AI-related lending activity** — a "flight recorder" that captures how AI influenced each credit decision, how people intervened, which policy version applied, and what evidence exists when a decision is challenged. It sits beside the loan origination system (LOS), automated underwriting systems and AI vendors rather than replacing them.
 
@@ -77,10 +77,12 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 - **TypeScript** + **React 19**, bundled with **esbuild** (static SPA, hash routing)
 - Hand-built design system (CSS variables) and **custom SVG charts** (no charting dependency)
 - **pdf-lib** for client-side PDF generation
-- **Vercel** static hosting + **Node serverless functions** for the ingestion API
+- **Vercel** static hosting + **Node serverless functions** (`api/`)
+- **Postgres on Neon** (via the Vercel integration) with **node-postgres** for the server-side ledger, connector queue and audit trail
 - Domain layer is framework-free TypeScript, shared between the browser, Node tests and (schema) the API
+- Server security code uses only `node:crypto` (HMAC, HKDF, AES-256-GCM); no hand-rolled cryptography
 
-> Why not Next.js + Postgres? The build environment had no package-registry access and no provisioned database, so the stack uses only dependencies that could be built and tested end to end. The domain layer is isolated so it can move behind a Next.js/Postgres backend without rewriting business logic.
+> The browser app still keeps its synthetic dataset in the browser. The new server layer (Postgres, Encompass connector) is described in [docs/SECURITY.md](docs/SECURITY.md) and [docs/ENCOMPASS.md](docs/ENCOMPASS.md).
 
 ## Architecture overview
 
@@ -103,8 +105,10 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 - `src/data/reports.ts`, `src/data/pdf.ts` — reports and evidence packages.
 - `src/data/permissions.ts` — role → permission matrix and route guards.
 - `shared/eventSchema.js` — ingestion schema used by the importer **and** the API.
-- `api/*.js` — Vercel functions.
-- `src/ui/**` — React UI.
+- `api/*.js` — Vercel functions: authenticated ingest, Encompass webhook and mock sender, worker, reconciliation, connector status / kill switch, health, preview self-test.
+- `db/migrations/` + `scripts/migrate.mjs` — Postgres schema applied at build time (checksummed).
+- `server/` — keys and encryption, database roles, auth, logging, and `server/encompass/` (signature verification, SSRF-allowlisted client, mock API, mapping, queue).
+- `src/ui/**` — React UI (Integrations → *Encompass connector (server)* shows the live server ledger).
 
 **Persistence model (prototype):** base data is regenerated from a fixed seed on load; every user action is appended to a journal in the browser's `localStorage` and replayed on load (and hash-chained into the ledger). This persists across sessions **in one browser**; it is not a shared or secure multi-user database, and the UI says so.
 
@@ -128,7 +132,19 @@ Requires Node 20+.
 
 ## Environment variables
 
-None are required. See `.env.example` (only an optional `PORT` for the local server; other entries are reserved for a future production backend and are unused). No secrets are stored in the repository.
+None are required to run the browser app locally. The server layer on Vercel uses:
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL`, `DATABASE_URL_UNPOOLED` | Set by the Neon integration |
+| `LT_MASTER_KEY` (secret) | Root key; HKDF derives field-encryption, pseudonym, checkpoint and database-role keys |
+| `LT_ENCOMPASS_MODE` | `mock` (default) or `live` |
+| `LT_ENCOMPASS_ENABLED` | Deployment-level connector switch |
+| `LT_DEMO_MODE` | `on` enables demo conveniences (mock mode only) |
+| `LT_SELFTEST_ENABLED` | `true` enables `/api/selftest` on preview deployments only |
+| `CRON_SECRET` (secret) | Lets Vercel Cron call the worker and reconciliation |
+
+Live-mode Encompass variables are listed in [docs/ENCOMPASS.md](docs/ENCOMPASS.md). No secrets are stored in the repository.
 
 ## Demo dataset
 
@@ -149,34 +165,54 @@ Click **Start the guided demo** on the landing page (or *Guided demo* on the Ove
 ```bash
 curl -X POST https://<deployment>/api/ingest \
   -H "content-type: application/json" \
-  -H "x-lendtrace-role: integration" -H "x-lendtrace-tenant: crfcu" \
+  -H "authorization: Bearer lt_<prefix>_<secret>" \
   -d '{"events":[{"eventId":"LOS-90001","eventType":"final_decision","occurredAt":"2026-11-30T18:22:00Z","sourceSystem":"LOS","sourceRecordId":"FD-90001","actor":"EMP-101","actorRole":"underwriter","department":"Consumer Lending","loanId":"LN-DEMO-1001","finalDecision":"declined","reasonCodes":["R01"]}]}'
 ```
-Returns `202` with per-event SHA-256 hashes, `403` for non-ingestion roles, `422` when every event is invalid. `GET /api/schema` returns the schema. The endpoint is stateless by design in the prototype.
+With a tenant API key, accepted events are appended to that tenant's hash-chained ledger in Postgres (`202` with sequence numbers and hashes). The tenant comes from the key. The response is `401` for a missing or invalid key, `403` for a wrong role or another tenant named in the body, `422` when every event is invalid, and `429` when rate limited. Keys are created by the database owner (`SELECT lt.create_api_key(...)`); only SHA-256 hashes are stored. In demo mode, the in-app buttons use a validate-only path that stores nothing. `GET /api/schema` returns the schema.
+
+**Encompass (mock):** Integrations → *Encompass connector (server)* sends signed synthetic notifications through the real webhook verification path. The variants are valid, replay, tampered, wrong key, stale, unknown instance, missing evidence and a failing loan. The tab shows the resulting ledger events, gaps, queue state and audit decisions.
 
 **CSV / JSON import:** Integrations → CSV / JSON import → *Load sample* → Validate → Import. Invalid rows are reported per field; duplicates are detected against the ledger.
 
 ## Testing
 
 ```bash
-npm test          # 21 domain acceptance tests (Node)
+npm test          # 21 domain acceptance tests + 30 server security tests (Node, no database needed)
 npm run typecheck # strict type-check of the domain layer
 ```
+The server tests cover webhook signatures (valid, tampered, wrong key, rotation), replay and stale events, unknown instances, kill switches, rate-limit responses, body limits, strict JSON, the SSRF allowlist, client timeouts and retry classification, field minimization, pseudonymization, AES-256-GCM, log redaction, API keys, mapping (including evidence gaps) and the retry/dead-letter logic.
+
+Database behaviour is tested against a real Postgres branch by `GET /api/selftest` on a preview deployment (enabled only there). It checks role attributes and TLS, schema exposure, cross-tenant reads and writes under RLS, behaviour with no tenant, the append-only ledger (privileges and triggers), the chain verifier catching an edited row, checkpoint MACs, idempotency, monitoring-data restriction, retention with legal holds, API keys, the rate limiter, the kill switch, retry and dead-letter, the SSRF allowlist, and an end-to-end signed webhook through to ledger events visible to the app.
 The suite covers dataset scale/determinism, SHA-256 vectors, metric recomputation, required override justification, append-only corrections, tamper detection, policy-version association, fairness statistics and scenarios, comparables, adverse action review, complaint lifecycle guards, PDFs, incidents, simulator propagation, import validation/dedupe, permissions, missing evidence, journal replay, synthetic-data checks and tenant isolation. Browser end-to-end checks (19 workflows across roles, desktop and 390-px mobile) were run with Playwright during development; see the acceptance results in the project summary.
 
 ## Security considerations
 
-Implemented in the prototype: role-based permissions in the action layer (every state change), route guards, server-side role enforcement on the ingestion API, protected-data segregation from decision roles, append-only records, tamper-evident hashing, activity logging, security headers/CSP, synthetic data only.
+See **[docs/SECURITY.md](docs/SECURITY.md)** for the STRIDE threat model, each control and what remains.
 
-Required for commercial deployment: SSO (SAML/OIDC) and MFA; server-side authorization on every read; tenant isolation (row-level security, per-tenant keys); encryption at rest with KMS; WORM evidence storage and external anchoring of chain heads; signed/mTLS ingestion with idempotency and rate limiting; configurable retention with authorized deletion and legal holds; backups and tested recovery; SOC 2 program; privacy review of monitoring-data collection (Reg B §1002.5) with counsel; vendor risk management; penetration testing.
+Implemented:
+- **Postgres row-level security** per tenant, and **least-privilege runtime roles**: the app never connects as the owner.
+- **Append-only ledger** with hashes computed in the database, a verifier and MAC-signed checkpoints.
+- **Data protection:** per-tenant **pseudonymization** and **AES-256-GCM** field encryption.
+- **Access and input controls:** hashed, revocable **per-tenant API keys**, rate limits, strict input limits, redacting logs.
+- **Encompass connector:** signed webhooks with replay protection, an SSRF allowlist, retry with dead-letter and reconciliation, and a kill switch.
+- **Retention** with legal holds and an audited purge.
+- **From the browser app:** role-based permissions, protected-data segregation, security headers/CSP, synthetic data only.
+
+Still required for commercial deployment:
+- **Identity:** SSO (SAML/OIDC) with phishing-resistant MFA, and server-side authorization for every UI read.
+- **Keys and evidence:** a managed KMS, WORM evidence storage and external anchoring.
+- **Ingestion and runtime:** mTLS or allowlisting for partners, and removal of owner credentials from the runtime.
+- **Assurance:** a penetration test and a SOC 2 program.
+- **Legal and vendor:** privacy review of monitoring-data collection (Reg B §1002.5) with counsel, vendor risk management, and an ICE agreement.
 
 Regulatory references used for illustrative rules (confirm applicability with qualified counsel): [Reg B §1002.9](https://www.consumerfinance.gov/rules-policy/regulations/1002/9/) · [§1002.12](https://www.consumerfinance.gov/rules-policy/regulations/1002/12/) · [§1002.5](https://www.consumerfinance.gov/rules-policy/regulations/1002/5/) · [§1002.13](https://www.consumerfinance.gov/rules-policy/regulations/1002/13/) · [NCUA AI resources](https://ncua.gov/regulation-supervision/regulatory-compliance-resources/super-intelligence-si).
 
 ## Known limitations
 
-- Single-browser persistence (localStorage journal); no shared database or real authentication.
-- UI permission checks run client-side (the action layer); only the ingestion API enforces server-side.
-- Hash chain is application-level tamper evidence, not immutable storage.
+- The browser app's dataset and user actions still persist per browser (localStorage journal). The server ledger in Postgres holds connector and API events only; the two are not yet unified.
+- No user sign-in: the UI's permission checks run client-side, and server APIs authenticate machines with API keys.
+- Hash chains are tamper-evident, not immutable storage (no WORM or external anchoring yet).
+- The Encompass connector has only been exercised against the mock API, and its field map is a placeholder until an institution confirms its fields.
 - Statistics are descriptive/stratified with normal-approximation tests and no multiple-comparison adjustment; not regression-based disparate-impact analysis.
 - Adverse action timing is a simplified configurable rule (counteroffers, incomplete applications and other provisions not modeled).
 - Model performance uses simulated outcomes; sandbox uses stored vendor scores rather than real challenger models.
@@ -184,8 +220,8 @@ Regulatory references used for illustrative rules (confirm applicability with qu
 
 ## Roadmap
 
-1. Next.js/Postgres backend with server-side RBAC/ABAC and tenant isolation; SSO.
-2. Production connectors (LOS webhooks, AUS, AI vendor APIs) with signed ingestion and reconciliation.
+1. Move the browser app's data onto the Postgres layer, with server-side RBAC/ABAC and SSO. Tenant isolation is done for server data.
+2. Pilot the Encompass connector against a real instance. Add AUS and AI-vendor connectors (the signed-ingestion and reconciliation patterns exist).
 3. WORM storage, external hash anchoring, retention/deletion workflows.
 4. Regression-based fair lending analysis, BISG-free proxy policy review with counsel, pricing models.
 5. Notice-reason mapping governance, HMDA module, examiner portal with expiring links.
