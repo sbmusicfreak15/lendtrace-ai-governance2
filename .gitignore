@@ -1,0 +1,8 @@
+node_modules
+dist/
+.test-build/
+.vercel/
+.env
+.env.local
+*.log
+.DS_Store

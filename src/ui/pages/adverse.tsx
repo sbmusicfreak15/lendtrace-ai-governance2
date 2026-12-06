@@ -1,0 +1,71 @@
+import { useMemo, useState } from "react";
+import { useApp, useRoute, navigate, rangeBounds } from "../ctx";
+import { PageHeader, Card, Table, Btn, Select, Badge, Stat, Callout, Mono, KV, Field, Drawer } from "../components";
+import { OutcomeBadge, LoanLink, Emp } from "../domain";
+import { aaAnalysis, AA_LABEL, reasonSupported, type AAIssue } from "../../data/analytics";
+import { REASON_CODES, productLabel, systemName, mvById, empName } from "../../data/reference";
+import { fmtDate, fmtDateTime } from "../../lib/core";
+import { IncidentModal } from "./shared";
+import type { Loan } from "../../data/types";
+
+const ISSUE_ORDER: AAIssue[] = ["missing_notice", "inconsistent_reason", "unsupported_reason", "missing_model_codes", "late_notice", "delivery_missing", "ai_final_differ", "pending_notice"];
+
+export function AdversePage() {
+  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const bounds = rangeBounds(app.range);
+  const issue = (query.issue as AAIssue) || "";
+  const rows = useMemo(() => s.loans.filter((l) => (l.final === "declined" || l.final === "counteroffer") && (l.appAt >= (bounds.from ?? 0) || l.demo)).map((l) => ({ l, a: aaAnalysis(s, l, s.thresholds)! })), [s, bounds.from]);
+  const counts = Object.fromEntries(ISSUE_ORDER.map((i) => [i, rows.filter((r) => r.a.issues.some((x) => x.issue === i)).length])) as Record<AAIssue, number>;
+  const [onlyIssues, setOnlyIssues] = useState(true);
+  const shown = rows.filter((r) => (issue ? r.a.issues.some((x) => x.issue === issue) : !onlyIssues || r.a.issues.some((x) => !["ai_final_differ", "pending_notice"].includes(x.issue))));
+  const sel = query.loan ? s.loanById.get(query.loan) : undefined;
+  const rule = s.policyVersions.find((p) => p.policyId === "POL-AA" && p.status === "effective");
+  return (
+    <div className="page">
+      <PageHeader title="Adverse Action Notice Review" sub="Compare recorded decision factors with adverse action notices. LendTrace flags discrepancies for human review; it never issues notices to borrowers or invents historical reasons." />
+      <Callout tone="info" title="Configurable, versioned compliance rules">Timing check: notice within <strong>{s.thresholds.aaNoticeDays} days</strong> of the decision, from {rule?.id} ({rule?.changeSummary}). Illustrative reference: <a href="https://www.consumerfinance.gov/rules-policy/regulations/1002/9/" target="_blank" rel="noreferrer">Regulation B §1002.9</a>. Rules require institutional validation (e.g. counteroffers, incomplete applications and other timing provisions are not fully modeled).</Callout>
+      <div className="kpis">
+        {ISSUE_ORDER.filter((i) => i !== "pending_notice").map((i) => <Stat key={i} label={AA_LABEL[i]} value={counts[i]} tone={i === "ai_final_differ" ? undefined : counts[i] ? (i === "missing_notice" || i === "inconsistent_reason" || i === "unsupported_reason" ? "danger" : "warn") : undefined} onClick={() => navigate("/app/adverse-action", { issue: i })} help={i === "ai_final_differ" ? "Not an error by itself: when a human changes the AI outcome, the notice must reflect the reasons for the final decision." : undefined} />)}
+        <Stat label="Notices requiring human review" value={rows.filter((r) => r.a.issues.some((x) => !["ai_final_differ", "pending_notice"].includes(x.issue)) && !r.a.review).length} sub="issues without a documented review" />
+      </div>
+      <div className="filters">
+        <Select ariaLabel="Issue" value={issue} onChange={(v) => navigate("/app/adverse-action", { issue: v || undefined })} options={[{ value: "", label: "All issue types" }, ...ISSUE_ORDER.map((i) => ({ value: i, label: `${AA_LABEL[i]} (${counts[i]})` }))]} />
+        {!issue && <label className="check"><input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} />Only applications with discrepancies</label>}
+      </div>
+      <Card pad={false}>
+        <Table rows={shown} rowKey={(r) => r.l.id} onRow={(r) => navigate("/app/adverse-action", { ...query, loan: r.l.id })} initialSort={{ key: "d", dir: -1 }} dense
+          cols={[{ key: "id", label: "Application", render: (r) => <span className="row gap-xs"><Mono>{r.l.id}</Mono>{r.l.demo && <Badge tone="violet">demo</Badge>}</span> }, { key: "d", label: "Decision date", sort: (r) => r.l.finalAt, render: (r) => fmtDate(r.l.finalAt) }, { key: "p", label: "Product", render: (r) => productLabel(r.l.product) },
+            { key: "dr", label: "Recorded decision reasons", render: (r) => <span className="xs">{r.l.finalReasons.map((x) => x.code).join(", ") || "—"}</span> }, { key: "nr", label: "Notice reasons", render: (r) => <span className="xs">{r.a.notice ? r.a.notice.reasons.map((t) => Object.entries(REASON_CODES).find(([, v]) => v === t)?.[0] ?? t).join(", ") : "—"}</span> },
+            { key: "i", label: "Issues", render: (r) => <span className="row gap-xs wrap">{r.a.issues.map((x) => <Badge key={x.issue} tone={x.issue === "ai_final_differ" || x.issue === "pending_notice" ? "slate" : x.issue === "missing_notice" || x.issue === "inconsistent_reason" || x.issue === "unsupported_reason" ? "red" : "amber"}>{AA_LABEL[x.issue]}</Badge>)}</span>, width: "34%" },
+            { key: "rv", label: "Review", render: (r) => (r.a.review ? <Badge tone="indigo">{r.a.review.result.replace(/_/g, " ")}</Badge> : <span className="muted xs">—</span>) }]} />
+      </Card>
+      <Drawer open={!!sel} onClose={() => navigate("/app/adverse-action", { ...query, loan: undefined })} title={`Notice review — ${sel?.id ?? ""}`} sub={sel ? `${productLabel(sel.product)} • decided ${fmtDate(sel.finalAt)}` : ""}>{sel && <Review l={sel} />}</Drawer>
+    </div>
+  );
+}
+
+function Review({ l }: { l: Loan }) {
+  const app = useApp(); const { s } = app;
+  const a = aaAnalysis(s, l, s.thresholds);
+  const [result, setResult] = useState("confirmed_mismatch"); const [note, setNote] = useState(""); const [ev, setEv] = useState(""); const [ca, setCa] = useState(""); const [inc, setInc] = useState(false);
+  if (!a) return <p>No adverse action applicable.</p>;
+  const n = a.notice;
+  const failed = l.checks.filter((c) => !c.pass);
+  return <div className="stack">
+    {a.issues.length > 0 && <div className="stack-s">{a.issues.map((i) => <Callout key={i.issue} tone={i.issue === "ai_final_differ" || i.issue === "pending_notice" ? "info" : "warn"} title={AA_LABEL[i.issue]}>{i.detail}</Callout>)}</div>}
+    <div className="sbs-2">
+      <Card title="Decision evidence"><KV rows={[["AI recommendation", <><OutcomeBadge v={l.aiRec} /> <span className="xs">{systemName(l.aiSystemId)} v{mvById(l.modelVersionId)?.version}</span></>], ["Model reason codes", l.aiReasonCodes.map((c) => `${c.code} ${c.text}`).join("; ") || "None provided"], ["Policy checks failed", failed.length ? failed.map((c) => `${c.label} (${c.value} vs ${c.limit})`).join("; ") : "None"], ["Human action", l.reviewStatus === "overridden" ? `Override by ${empName(l.reviewer)}` : l.reviewStatus], ["Final decision", <OutcomeBadge v={l.final} />], ["Recorded decision reasons", l.finalReasons.map((r) => `${r.code} ${r.text}`).join("; ") || "None recorded"], ["Decided", fmtDateTime(l.finalAt)]]} /></Card>
+      <Card title="Adverse action notice">{n ? <KV rows={[["Notice", <Mono>{n.id}</Mono>], ["Issued", fmtDateTime(n.issuedAt)], ["Days after decision", n.issuedAt ? ((n.issuedAt - l.finalAt) / 86400000).toFixed(1) : "—"], ["Reasons cited", <ul className="plain">{n.reasons.map((t) => { const code = Object.entries(REASON_CODES).find(([, v]) => v === t)?.[0] ?? t; const inFinal = l.finalReasons.some((r) => r.code === code); const sup = reasonSupported(code, l); return <li key={t}>{t} {inFinal ? <Badge tone="slate">matches decision</Badge> : <Badge tone="red">not a decision reason</Badge>} {!sup && <Badge tone="amber">not supported by data</Badge>}</li>; })}</ul>], ["Method", n.method], ["Delivery evidence", n.delivered ? n.deliveryEvidence : <Badge tone="red">None recorded</Badge>], ["Template", n.template]]} /> : <Callout tone={a.issues.some((i) => i.issue === "pending_notice") ? "info" : "danger"}>{a.issues.some((i) => i.issue === "pending_notice") ? "Notice not yet issued; within the configured window." : "No notice recorded for this decision."}</Callout>}</Card>
+    </div>
+    {a.review && <Callout tone="info" title={`Reviewed by ${empName(a.review.by)} on ${fmtDate(a.review.at)}`}>{a.review.result.replace(/_/g, " ")} — {a.review.note}{a.review.correctiveAction && <> • Corrective action: {a.review.correctiveAction}</>}</Callout>}
+    {app.can("aa_review") ? <Card title="Document review">
+      <Field label="Result" req><Select value={result} onChange={setResult} options={[{ value: "confirmed_mismatch", label: "Confirmed discrepancy" }, { value: "needs_correction", label: "Notice requires correction" }, { value: "no_issue", label: "No issue — explained by evidence" }]} /></Field>
+      <Field label="Findings" req hint="15+ characters"><textarea className="inp" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Notice cites R02 but file shows a 20-year history; decision reason was DTI 49% vs 45% policy max." /></Field>
+      <Field label="Evidence references (one per line)"><textarea className="inp" rows={2} value={ev} onChange={(e) => setEv(e.target.value)} /></Field>
+      <Field label="Corrective action (optional)" hint="Recorded and tracked; any corrected notice is issued by the LOS after human approval, not by LendTrace."><input className="inp" value={ca} onChange={(e) => setCa(e.target.value)} placeholder="Prepare corrected notice for approval; review ReasonCode Mapper template" /></Field>
+      <div className="row gap-s"><Btn kind="primary" onClick={() => { if (app.act("aa.review", { loanId: l.id, result, note, evidence: ev.split("\n").filter(Boolean), correctiveAction: ca || undefined }, "Review recorded in the ledger")) { setNote(""); setCa(""); } }}>Record review</Btn>{app.can("manage_incidents") && <Btn onClick={() => setInc(true)}>Create incident</Btn>}<Btn kind="ghost" onClick={() => navigate(`/app/loans/${l.id}`)}>Open application</Btn></div>
+    </Card> : <Callout tone="info">Your role can view but not record adverse action reviews.</Callout>}
+    {inc && <IncidentModal onClose={() => setInc(false)} preset={{ type: "Adverse action mismatch", title: `Adverse action discrepancy — ${l.id}`, related: [{ kind: "loan", id: l.id }] }} />}
+  </div>;
+}
+export { LoanLink, Emp };
