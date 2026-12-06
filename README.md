@@ -4,6 +4,8 @@
 
 LendTrace is an independent, vendor-neutral **system of record for AI-related lending activity** — a "flight recorder" that captures how AI influenced each credit decision, how people intervened, which policy version applied, and what evidence exists when a decision is challenged. It sits beside the loan origination system (LOS), automated underwriting systems and AI vendors rather than replacing them.
 
+**Live demo:** https://lendtrace-ai-governance2.vercel.app  ·  **Guided demo:** open the site and click *Start the guided demo*.
+
 ![Overview](docs/screenshots/02-overview.png)
 
 ---
