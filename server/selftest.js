@@ -49,11 +49,15 @@ export async function runSelftest() {
     await check("Runtime roles log in without elevated attributes", async () => {
       const rows = [];
       for (const role of ["app", "ingest"]) {
-        rows.push(await withRole(role, async (x) => (await x.query(
-          "SELECT current_user AS u, r.rolsuper, r.rolbypassrls, r.rolcreaterole, (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) AS tls FROM pg_roles r WHERE r.rolname = current_user")).rows[0]));
+        rows.push(await withRole(role, async (x) => {
+          const r = (await x.query("SELECT current_user AS u, r.rolsuper, r.rolbypassrls, r.rolcreaterole FROM pg_roles r WHERE r.rolname = current_user")).rows[0];
+          // TLS is checked on the client socket: behind Neon's pooler, pg_stat_ssl describes the pooler's internal hop.
+          const sock = x.connection?.stream;
+          return { ...r, tls: Boolean(sock?.encrypted), certVerified: sock?.authorized === true };
+        }));
       }
-      const ok = rows[0].u === "lt_app" && rows[1].u === "lt_ingest" && rows.every((r) => !r.rolsuper && !r.rolbypassrls && !r.rolcreaterole && r.tls === true);
-      return { ok, detail: rows.map((r) => `${r.u}: superuser=${r.rolsuper} bypassrls=${r.rolbypassrls} tls=${r.tls}`).join("; ") };
+      const ok = rows[0].u === "lt_app" && rows[1].u === "lt_ingest" && rows.every((r) => !r.rolsuper && !r.rolbypassrls && !r.rolcreaterole && r.tls && r.certVerified);
+      return { ok, detail: rows.map((r) => `${r.u}: superuser=${r.rolsuper} bypassrls=${r.rolbypassrls} tls=${r.tls} certificate verified=${r.certVerified}`).join("; ") };
     });
     await check("Schema lt is not exposed to PUBLIC or auto-generated API roles", async () => {
       const pub = (await c.query("SELECT count(*)::int AS n FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'lt' AND a.grantee = 0")).rows[0].n;
@@ -176,6 +180,7 @@ export async function runSelftest() {
       await as(c, "owner", null);
       await c.query("SELECT lt.revoke_api_key($1)", [key.split("_")[1]]);
       const revoked = await verifyApiKey(key, lookup, { allowedRoles: ["integration"] });
+      await as(c, "owner", null);
       const stored = (await c.query("SELECT secret_hash FROM lt.api_keys WHERE prefix = $1", [key.split("_")[1]])).rows[0].secret_hash;
       await as(c, "lt_app", A);
       const read = await attempt(c, "SELECT * FROM lt.api_keys");
