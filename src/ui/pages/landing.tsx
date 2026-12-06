@@ -5,7 +5,7 @@ const go = (tour: boolean) => { try { localStorage.setItem("lendtrace.tour", JSO
 export function Landing() {
   return (
     <div className="landing">
-      <header className="l-nav"><a className="brand light" href="#/"><Logo size={30} /><div><strong>LendTrace</strong><span>AI governance for lenders</span></div></a><nav><a href="#problem">Problem</a><a href="#product">Product</a><a href="#how">How it works</a><a href="#trust">Trust</a></nav><button className="btn btn-primary" onClick={() => go(false)}>Launch demo</button></header>
+      <header className="l-nav"><a className="brand light" href="#/"><Logo size={30} /><div><strong>LendTrace</strong><span>AI governance for lenders</span></div></a><nav>{[["problem", "Problem"], ["product", "Product"], ["how", "How it works"], ["trust", "Trust"]].map(([id, label]) => <a key={id} href={"#" + id} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{label}</a>)}</nav><button className="btn btn-primary" onClick={() => go(false)}>Launch demo</button></header>
       <section className="hero">
         <div className="hero-in">
           <div className="eyebrow light">Independent AI governance, audit & fair lending oversight</div>

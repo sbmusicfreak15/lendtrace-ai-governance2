@@ -337,7 +337,7 @@ ul.plain { margin: 0; padding-left: 16px; }
 .hc-t { color: #8f9bc0; font-variant-numeric: tabular-nums; font-size: 12px; } .hc-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid #818cf8; margin-top: 4px; }
 .hc-row strong { display: block; color: #fff; font-weight: 600; } .hc-row em { font-style: normal; color: #9aa6c9; font-size: 12px; }
 .hc-f { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; color: #7181b5; padding-top: 10px; border-top: 1px solid rgba(165, 180, 252, .16); margin-top: 6px; }
-.l-sec { padding: 72px 40px; max-width: 1200px; margin: 0 auto; } .l-sec.alt { max-width: none; background: var(--slate-50); padding-left: max(40px, calc((100% - 1120px) / 2)); padding-right: max(40px, calc((100% - 1120px) / 2)); }
+.l-sec { padding: 72px 40px; max-width: 1200px; margin: 0 auto; scroll-margin-top: 64px; } .l-sec.alt { max-width: none; background: var(--slate-50); padding-left: max(40px, calc((100% - 1120px) / 2)); padding-right: max(40px, calc((100% - 1120px) / 2)); }
 .l-sec h2 { font-family: var(--serif); font-size: 34px; line-height: 1.18; font-weight: 600; margin: 4px 0 18px; max-width: 760px; }
 .l-sec p { font-size: 15.5px; line-height: 1.65; color: var(--slate-700); }
 .l-2 { display: grid; grid-template-columns: 1.1fr 1fr; gap: 48px; align-items: center; }
