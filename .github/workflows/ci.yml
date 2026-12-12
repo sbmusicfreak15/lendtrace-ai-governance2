@@ -1,0 +1,60 @@
+# Runs the test suite, a typecheck, a production build and a dependency audit
+# on every pull request and on every push to main. Actions are pinned to full
+# commit SHAs; Dependabot keeps the pins current.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test and audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            echo "::warning::No package-lock.json; resolving from package.json"
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Upload generated lockfile
+        if: hashFiles('package-lock.json') != '' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-lock
+          path: package-lock.json
+          retention-days: 3
+
+      - name: Tests (domain + server)
+        run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: node scripts/build.mjs
+
+      - name: Dependency audit (fail on high or critical)
+        run: npm audit --audit-level=high

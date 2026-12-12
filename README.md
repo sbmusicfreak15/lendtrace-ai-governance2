@@ -185,6 +185,19 @@ The server tests cover webhook signatures (valid, tampered, wrong key, rotation)
 Database behaviour is tested against a real Postgres branch by `GET /api/selftest` on a preview deployment (enabled only there). It checks role attributes and TLS, schema exposure, cross-tenant reads and writes under RLS, behaviour with no tenant, the append-only ledger (privileges and triggers), the chain verifier catching an edited row, checkpoint MACs, idempotency, monitoring-data restriction, retention with legal holds, API keys, the rate limiter, the kill switch, retry and dead-letter, the SSRF allowlist, and an end-to-end signed webhook through to ledger events visible to the app.
 The suite covers dataset scale/determinism, SHA-256 vectors, metric recomputation, required override justification, append-only corrections, tamper detection, policy-version association, fairness statistics and scenarios, comparables, adverse action review, complaint lifecycle guards, PDFs, incidents, simulator propagation, import validation/dedupe, permissions, missing evidence, journal replay, synthetic-data checks and tenant isolation. Browser end-to-end checks (19 workflows across roles, desktop and 390-px mobile) were run with Playwright during development; see the acceptance results in the project summary.
 
+### Continuous integration
+Every pull request and every push to `main` runs three GitHub Actions workflows:
+
+| Workflow | Check name | What fails it |
+|---|---|---|
+| `ci.yml` | **Test and audit** | a failing test, a type error, a broken build, or an `npm audit` finding of high or critical severity |
+| `codeql.yml` | **Analyze (javascript-typescript)**, **Analyze (actions)** | errors in the run; findings are listed under Security > Code scanning |
+| `secret-scan.yml` | **Secret scan** | a credential-looking string in the pull request's history |
+
+Dependabot (`.github/dependabot.yml`) opens weekly grouped updates for npm packages and GitHub Actions, and security fixes as advisories appear.
+
+**Branch protection (one-time setup by the repository owner).** In GitHub: Settings > Branches > Add branch ruleset (or "Add classic branch protection rule") for `main`, then turn on "Require a pull request before merging" and "Require status checks to pass", and add **Test and audit**, **Secret scan** and **Analyze (javascript-typescript)** as required checks. Also block force pushes and deletions.
+
 ## Security considerations
 
 See **[docs/SECURITY.md](docs/SECURITY.md)** for the STRIDE threat model, each control and what remains.
