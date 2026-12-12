@@ -194,9 +194,11 @@ Every pull request and every push to `main` runs three GitHub Actions workflows:
 | `codeql.yml` | **Analyze (javascript-typescript)**, **Analyze (actions)** | errors in the run; findings are listed under Security > Code scanning |
 | `secret-scan.yml` | **Secret scan** | a credential-looking string in the pull request's history |
 
-Dependabot (`.github/dependabot.yml`) opens weekly grouped updates for npm packages and GitHub Actions, and security fixes as advisories appear.
+Dependabot (`.github/dependabot.yml`) opens weekly grouped updates for npm packages and GitHub Actions; with security updates turned on it also opens fixes as advisories appear. Dependencies install with `npm ci` from the committed `package-lock.json`.
 
 **Branch protection (one-time setup by the repository owner).** In GitHub: Settings > Branches > Add branch ruleset (or "Add classic branch protection rule") for `main`, then turn on "Require a pull request before merging" and "Require status checks to pass", and add **Test and audit**, **Secret scan** and **Analyze (javascript-typescript)** as required checks. Also block force pushes and deletions.
+
+**Dependabot alerts (one-time setup).** Settings > Code security: turn on "Dependabot alerts" and "Dependabot security updates". Secret scanning and push protection are already on.
 
 ## Security considerations
 

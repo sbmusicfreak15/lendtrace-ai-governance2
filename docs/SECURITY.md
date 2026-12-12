@@ -110,11 +110,11 @@ Encompass ──signed webhook──▶ /api/encompass/webhook ──▶ receipt
   - `system_admin`: worker, reconciliation and the tenant kill switch
 
 ### Build pipeline and supply chain
-Implemented on the `ci/github-actions` branch; branch protection is a repository setting the owner turns on (see the README).
+Branch protection and Dependabot alerts are repository settings the owner turns on (see the README).
 - **CI on every pull request and push to `main`** (`.github/workflows/ci.yml`): `npm ci` from the committed lockfile, the 51 tests, a strict typecheck, a production build, and `npm audit --audit-level=high`, which fails the run on any high or critical advisory.
 - **Code scanning:** CodeQL with the `security-extended` queries for JavaScript/TypeScript and for the workflow files themselves, on pull requests, on `main` and weekly.
 - **Secret scanning:** GitHub secret scanning and push protection are enabled on the repository, and a gitleaks job checks every pull request's history for credential-looking strings.
-- **Dependabot:** alerts and security updates are enabled; weekly grouped update pull requests for npm packages and for the GitHub Actions used here.
+- **Dependabot:** weekly grouped update pull requests for npm packages and for the GitHub Actions used here (`.github/dependabot.yml`). Dependabot alerts and security updates are repository settings the owner turns on (see the README).
 - **Workflow hardening:** every action is pinned to a full commit SHA, workflows default to `contents: read`, checkout does not keep the token (`persist-credentials: false`), and no workflow uses `pull_request_target` or repository secrets, so a pull request from a fork cannot reach credentials.
 - **Not covered by CI:** the database self-test needs a real Postgres branch and still runs on a Vercel preview (`GET /api/selftest`).
 
