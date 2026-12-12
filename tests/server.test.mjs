@@ -273,6 +273,9 @@ await t("Queue: retry, dead-letter after max attempts, and immediate dead-letter
   assert.equal(calls.filter((c) => c.startsWith("INSERT INTO lt.dead_letters")).length, 2);
 });
 
+// DO NOT MERGE: deliberately failing test to show CI blocks the pull request
+await t("CI demo: this test fails on purpose", () => { assert.equal(1 + 1, 3); });
+
 let fail = 0;
 for (const [n, ok, msg] of results) { console.log(`${ok ? "PASS" : "FAIL"}  ${n}${ok ? "" : "  — " + msg}`); if (!ok) fail++; }
 console.log(`\n${results.length - fail}/${results.length} server tests passed`);
