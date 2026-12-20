@@ -1,6 +1,7 @@
 // Server security tests that need no database: signatures, notification validation, webhook decision flow (with
 // in-memory fakes), SSRF allowlist, body limits, strict JSON, redaction, encryption, pseudonymization, API keys,
-// field minimization, mapping and backoff. Database behaviour (RLS, ledger, retention) is covered by /api/selftest.
+// field minimization, mapping and backoff, and the dataset API's access rules and seed plan.
+// Database behaviour (RLS, ledger, retention, dataset isolation) is covered by /api/selftest.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
@@ -271,6 +272,83 @@ await t("Queue: retry, dead-letter after max attempts, and immediate dead-letter
   const dead404 = await recordOutcome(client, job(1), { ok: false, error: Object.assign(new Error("HTTP 404"), { retryable: false }) }, deps);
   assert.equal(retry.status, "retry"); assert.equal(dead.status, "dead"); assert.equal(dead404.status, "dead");
   assert.equal(calls.filter((c) => c.startsWith("INSERT INTO lt.dead_letters")).length, 2);
+});
+
+// ---------- dataset API (no database: fake dataset built from the deterministic generator)
+const domain = await import("../server/generated/domain.mjs");
+const { createHandler, requestContext, encode } = await import("../api/data.js");
+const { seedPlan, TABLES, chunks } = await import("../server/seedPlan.js");
+const hcb = domain.buildBase("hcb");
+const monByLoan = new Map(hcb.loans.map((l) => [l.id, l.mon]));
+const cachedState = domain.stateFromBase({ ...hcb, loans: hcb.loans.map((l) => { const { mon: _m, ...rest } = l; return rest; }) }, true);
+const calls = [];
+const fakeDataset = () => ({
+  state: async () => (calls.push("state"), { state: cachedState, meta: {} }),
+  monitoring: async () => (calls.push("monitoring"), monByLoan),
+  eventsForLoan: async (_t, id) => (calls.push("events"), hcb.events.filter((e) => e.loanId === id)),
+  snapshotMonitoring: async () => (calls.push("snapshotMonitoring"), []),
+  snapshotCore: async () => ({ ok: true }),
+});
+const demoCfg = () => ({ demoMode: true });
+async function call(query, role, { cfg = demoCfg, method = "GET" } = {}) {
+  calls.length = 0;
+  const h = createHandler({ dataset: fakeDataset, limiter: async () => true, cfg });
+  let status = 0; const headers = {}; let body = "";
+  const res = { set statusCode(v) { status = v; }, get statusCode() { return status; }, setHeader: (k, v) => { headers[k] = v; }, end: (b) => { body = b; } };
+  await h({ method, query, headers: role ? { "x-lt-role": role } : {} }, res);
+  return { status, body: JSON.parse(body), raw: body };
+}
+const someLoan = hcb.loans.find((l) => l.final === "declined").id;
+
+await t("Data API: demo mode is required (no anonymous access otherwise)", async () => {
+  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "compliance_officer", { cfg: () => ({ demoMode: false }) })).status, 401);
+});
+await t("Data API: tenant must be a synthetic demo tenant; role must be a demo role; GET only", async () => {
+  assert.equal((await call({ op: "view", name: "overview", tenant: "other" }, "compliance_officer")).status, 400);
+  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "root")).status, 400);
+  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, undefined)).status, 400);
+  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "compliance_officer", { method: "POST" })).status, 405);
+  assert.equal(requestContext({ query: { tenant: "hcb", op: "view" }, headers: { "x-lt-role": "underwriter" } }, demoCfg()).tenant, "hcb");
+});
+await t("Data API: page-level role restrictions mirror the UI", async () => {
+  assert.equal((await call({ op: "view", name: "fairness", tenant: "hcb" }, "underwriter")).status, 403);
+  assert.equal((await call({ op: "view", name: "loan", id: someLoan, tenant: "hcb" }, "executive")).status, 403);
+  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "external_examiner")).status, 403);
+  assert.equal((await call({ op: "view", name: "verify", tenant: "hcb" }, "underwriter")).status, 403);
+  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "underwriter")).status, 200);
+});
+await t("Data API: monitoring data is read only for roles allowed to see it, and returned loan-level only to protected roles", async () => {
+  const uw = await call({ op: "view", name: "loan", id: someLoan, tenant: "hcb" }, "underwriter");
+  assert.equal(uw.status, 200); assert.ok(!calls.includes("monitoring")); assert.ok(!uw.raw.includes('"mon"'));
+  const co = await call({ op: "view", name: "loan", id: someLoan, tenant: "hcb" }, "compliance_officer");
+  assert.equal(co.status, 200); assert.ok(calls.includes("monitoring")); assert.ok(co.body.loan.mon && co.body.loan.mon.cohort);
+  const risk = await call({ op: "view", name: "fairness", tenant: "hcb", tab: "pairs" }, "risk_manager");
+  assert.equal(risk.status, 200); assert.equal(risk.body.pairs.length, 0); assert.ok(risk.body.ai.groups.length > 0);
+  const snap = await call({ op: "snapshot", part: "monitoring", tenant: "hcb" }, "lending_manager");
+  assert.equal(snap.status, 403); assert.ok(!calls.includes("snapshotMonitoring"));
+  assert.ok(cachedState.loans.every((l) => l.mon === undefined), "cached state never gains monitoring data");
+});
+await t("Data API: non-finite numbers survive JSON (NaN, Infinity)", async () => {
+  const txt = encode({ a: NaN, b: [Infinity, 1], c: { d: -Infinity } });
+  const back = JSON.parse(txt, (_k, v) => (v && typeof v === "object" && typeof v.$nf === "string" ? Number(v.$nf) : v));
+  assert.ok(Number.isNaN(back.a)); assert.equal(back.b[0], Infinity); assert.equal(back.c.d, -Infinity); assert.equal(back.b[1], 1);
+});
+await t("Seed plan: every row is written for the transaction's tenant; deletes are tenant-filtered; chunks stay small", async () => {
+  const plan = seedPlan(domain, "hcb");
+  const inserts = plan.statements.filter((x) => x.sql.startsWith("INSERT"));
+  assert.ok(inserts.every((x) => x.sql.includes("lt.require_tenant()")));
+  assert.ok(plan.statements.filter((x) => x.sql.startsWith("DELETE")).every((x) => /WHERE tenant_id = lt\.require_tenant\(\)$/.test(x.sql)));
+  assert.ok(inserts.filter((x) => x.json).every((x) => x.json.length < 3_100_000));
+  assert.ok(!inserts.some((x) => x.table === "ds_applications" && x.json.includes('"mon"')), "monitoring data stays out of the application records");
+  assert.equal(plan.counts.ds_applications, hcb.loans.length); assert.equal(plan.counts.ds_ai_events, hcb.events.length);
+  assert.deepEqual(Object.keys(TABLES).sort(), Object.keys(plan.counts).sort());
+  assert.equal(chunks([{ a: "x".repeat(10) }, { a: "y".repeat(10) }], 20).length, 2);
+});
+await t("Seed plan: application + decision records rebuild the original loan; the digest is deterministic", async () => {
+  const l = hcb.loans[3]; const { application, decision, monitoring } = domain.splitLoan(l);
+  assert.deepEqual(domain.joinLoan(application, decision, monitoring), l);
+  assert.equal(domain.joinLoan(application, decision).mon, undefined);
+  assert.equal(seedPlan(domain, "hcb").digest, seedPlan(domain, "hcb").digest);
 });
 
 let fail = 0;

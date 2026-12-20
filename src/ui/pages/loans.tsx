@@ -1,15 +1,17 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { apiGet, useView } from "../api";
+import { ViewStatus, LocalActionsNote } from "../view";
 import { useApp, useRoute, navigate, rangeBounds } from "../ctx";
 import { PageHeader, Card, Table, Btn, Select, Badge, Tabs, KV, Mono, Callout, Restricted, Modal, Field, download, cx, Icon, Empty } from "../components";
 import { OutcomeBadge, LoanLink, ProvBadge, Emp, SimTag, ClassBadge } from "../domain";
 import { BRANCHES, PRODUCTS, MODEL_VERSIONS, productLabel, branchName, mvById, systemName, empName, REASON_CODES, EMPLOYEES, POLICIES, vendorName, AI_SYSTEMS } from "../../data/reference";
 import { fmtDate, fmtDateTime, fmtMoney, fmtTime, monthKey, fmtPct } from "../../lib/core";
 import { aaAnalysis, AA_LABEL, comparables, loanCoverage, decided, isApproved } from "../../data/analytics";
-import { reconstruct, BASIS_LABEL } from "../../data/reconstruct";
+import { BASIS_LABEL, type Reconstruction } from "../../data/reconstruct";
 import { loansCsv } from "../../data/reports";
 import { InvestigationModal } from "./shared";
 import { PdfBuilder } from "../../data/pdf";
-import type { AIEvent, Loan } from "../../data/types";
+import type { AANotice, AIEvent, Loan, Override } from "../../data/types";
 
 export function LoansPage() {
   const app = useApp(); const { s } = app; const { query } = useRoute();
@@ -17,23 +19,19 @@ export function LoansPage() {
   const fv = (k: string) => query[k] ?? "";
   const set = (k: string, v: string) => navigate("/app/loans", { ...query, [k]: v || undefined });
   const bounds = rangeBounds(app.range);
-  const rows = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    return s.loans.filter((l) =>
-      (l.appAt >= (bounds.from ?? 0) || l.final === "pending" || l.demo) &&
-      (!t || l.id.toLowerCase().includes(t) || l.borrowerRef.toLowerCase().includes(t) || l.purpose.toLowerCase().includes(t)) &&
-      (!fv("product") || l.product === fv("product")) && (!fv("branch") || l.branch === fv("branch")) && (!fv("ai") || l.aiRec === fv("ai")) &&
-      (!fv("final") || (fv("final") === "approved" ? isApproved(l) : l.final === fv("final"))) && (!fv("model") || l.modelVersionId === fv("model")) &&
-      (!fv("review") || l.reviewStatus === fv("review")) && (!fv("month") || monthKey(l.appAt) === fv("month")) && (!fv("policy") || l.policyVersionId === fv("policy")) &&
-      (!fv("exception") || !!l.exception) && (!fv("missing") || l.missing.length > 0) && (!fv("demo") || !!l.demo) && (!fv("reviewer") || l.reviewer === fv("reviewer") || l.queue === fv("reviewer")));
-  }, [s, q, JSON.stringify(query), bounds.from]);
-  const pending = s.loans.filter((l) => l.final === "pending");
+  const [qd, setQd] = useState(q);
+  useEffect(() => { const t = setTimeout(() => setQd(q), 250); return () => clearTimeout(t); }, [q]);
+  const params = { ...query, q: qd.trim() || undefined, from: bounds.from };
+  const v = useView<{ rows: any[]; pending: number; firstPending: string | null }>(app.inst, app.role, "loans", params);
+  const rows = v.data?.rows ?? [];
   const masked = !app.can("view_borrower_detail");
+  const exportCsv = async () => { try { const r = await apiGet<{ csv: string }>({ op: "view", name: "loansCsv", tenant: app.inst, ...params }, app.role); download("lendtrace_applications.csv", r.csv, "text/csv"); } catch (e) { app.toast("Export failed: " + (e as Error).message, "error"); } };
   return (
     <div className="page">
       <PageHeader title="Loan Decision Explorer" sub="Synthetic applications with their AI recommendations, human actions, policy versions, final decisions and notices — kept distinct and linked to ledger evidence."
-        actions={<><Btn icon="download" onClick={() => download("lendtrace_applications.csv", loansCsv(rows, app.can("view_protected")), "text/csv")}>Export CSV</Btn></>} />
-      {pending.length > 0 && app.can("review_decision") && <Callout tone="info" title={`${pending.length} applications awaiting human review`}>Recorded today on the demo clock. Open one to complete a documented review or override — e.g. <LoanLink id={pending[0].id} />. <a href="#/app/loans?final=pending">Show all pending</a></Callout>}
+        actions={<><Btn icon="download" onClick={exportCsv}>Export CSV</Btn></>} />
+      <LocalActionsNote />
+      {(v.data?.pending ?? 0) > 0 && app.can("review_decision") && <Callout tone="info" title={`${v.data!.pending} applications awaiting human review`}>Recorded today on the demo clock. Open one to complete a documented review or override — e.g. <LoanLink id={v.data!.firstPending!} />. <a href="#/app/loans?final=pending">Show all pending</a></Callout>}
       <div className="filters">
         <input className="inp grow" placeholder="Search ID, borrower reference or purpose" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search applications" />
         <Select ariaLabel="Product" value={fv("product")} onChange={(v) => set("product", v)} options={[{ value: "", label: "All products" }, ...PRODUCTS.map((p) => ({ value: p.id, label: p.label }))]} />
@@ -46,7 +44,8 @@ export function LoansPage() {
         {Object.keys(query).length > 0 && <Btn kind="ghost" size="sm" onClick={() => { setQ(""); navigate("/app/loans"); }}>Clear</Btn>}
       </div>
       {query.month && <div className="chips"><Badge tone="indigo">Month: {query.month}</Badge></div>}
-      <Card pad={false}>
+      {!v.data && <ViewStatus v={v} what="applications" />}
+      {v.data && <Card pad={false} sub={v.loading ? "Updating…" : undefined}>
         <Table rows={rows} rowKey={(l) => l.id} onRow={(l) => navigate(`/app/loans/${l.id}`)} initialSort={{ key: "date", dir: -1 }} rowClass={(l) => (l.final === "pending" ? "row-pending" : undefined)}
           cols={[
             { key: "id", label: "Application", render: (l) => <span className="row gap-xs"><Mono>{l.id}</Mono>{l.demo && <Badge tone="violet">demo</Badge>}{l.flags.includes("simulated") && <SimTag />}</span>, sort: (l) => l.id },
@@ -62,38 +61,44 @@ export function LoansPage() {
             { key: "policy", label: "Policy", render: (l) => <Mono>{l.policyVersionId}</Mono>, sort: (l) => l.policyVersionId },
             { key: "flags", label: "Flags", render: (l) => <span className="row gap-xs">{l.missing.length > 0 && <Badge tone="red" title={l.missing.join(", ")}>missing evidence</Badge>}{l.exception && <Badge tone="blue">exception</Badge>}{l.flags.some((f) => f.startsWith("override_")) && <Badge tone="amber">override issue</Badge>}</span> },
           ]} />
-      </Card>
+      </Card>}
     </div>
   );
 }
 
 export function LoanDetail({ id }: { id: string }) {
   const app = useApp(); const { s } = app; const { query } = useRoute();
-  const l = s.loanById.get(id);
+  const allowed = app.can("view_borrower_detail");
+  const v = useView<any>(app.inst, app.role, allowed ? "loan" : null, { id });
+  const d = v.data; const l: Loan | undefined = d?.loan;
   const tab = query.tab ?? "timeline";
   const setTab = (t: string) => navigate(`/app/loans/${id}`, { ...query, tab: t === "timeline" ? undefined : t });
   const [modal, setModal] = useState<null | "review" | "correct" | "investigate">(null);
-  if (!l) return <div className="page"><Empty title={`Application ${id} not found`}><a href="#/app/loans">Back to explorer</a></Empty></div>;
-  if (!app.can("view_borrower_detail")) return <div className="page"><PageHeader crumbs={[{ label: "Loan Decision Explorer", href: "#/app/loans" }, { label: id }]} title={id} /><Restricted reason="Borrower-level application detail is not available to the executive role. Aggregate reporting remains available on the Overview and Reports pages." /></div>;
-  const evs = (s.eventsByLoan.get(l.id) || []).slice().sort((a, b) => a.at - b.at || a.seq - b.seq);
-  const cov = loanCoverage(l, evs);
-  const aa = aaAnalysis(s, l, s.thresholds);
-  const complaints = s.complaints.filter((c) => c.loanId === l.id);
-  const alerts = s.alerts.filter((a) => a.loanIds.includes(l.id));
-  const ov = l.overrideId ? s.overrides.find((o) => o.id === l.overrideId) : undefined;
-  const pv = s.policyVersions.find((p) => p.id === l.policyVersionId);
-  const failed = evs.filter((e) => !app.store.verifyOne(e));
+  if (allowed && !l) return v.error?.status === 404 ? <div className="page"><Empty title={`Application ${id} not found`}><a href="#/app/loans">Back to explorer</a></Empty></div> : <div className="page"><PageHeader crumbs={[{ label: "Loan Decision Explorer", href: "#/app/loans" }, { label: id }]} title={id} /><ViewStatus v={v} what="this application" /></div>;
+  if (!allowed || !l) return <div className="page"><PageHeader crumbs={[{ label: "Loan Decision Explorer", href: "#/app/loans" }, { label: id }]} title={id} /><Restricted reason="Borrower-level application detail is not available to the executive role. Aggregate reporting remains available on the Overview and Reports pages." /></div>;
+  const evs: (AIEvent & { ok: boolean })[] = d.events;
+  const cov: ReturnType<typeof loanCoverage> = d.coverage;
+  const aa: ReturnType<typeof aaAnalysis> = d.aa;
+  const complaints: { id: string; type: string; status: string }[] = d.complaints;
+  const alerts: { id: string; title: string; classification: string }[] = d.alerts;
+  const ov = d.override ?? undefined;
+  const pv = d.policyVersion ?? undefined;
+  const failed = evs.filter((e) => !e.ok);
+  const local = s.loanById.get(l.id); // the browser copy (with this browser's journaled actions), once loaded
+  const reviewable = l.final === "pending" && (!local || local.final === "pending");
+  const localActions = s.journal.filter((a) => a.payload?.loanId === l.id || evs.some((e) => e.id === a.payload?.eventId)).length;
   return (
     <div className="page">
       <PageHeader crumbs={[{ label: "Loan Decision Explorer", href: "#/app/loans" }, { label: l.id }]} eyebrow={`${productLabel(l.product)} • ${branchName(l.branch)} • ${l.borrowerRef} (synthetic)`}
         title={<span className="row gap-s wrap">{l.id}{l.demo && <Badge tone="violet">Curated demo case</Badge>}{l.flags.includes("simulated") && <SimTag />}</span>}
         sub={l.scenario}
         actions={<>
-          {l.final === "pending" && app.can("review_decision") && <Btn kind="primary" icon="check" onClick={() => setModal("review")}>Complete human review</Btn>}
+          {reviewable && app.can("review_decision") && <Btn kind="primary" icon="check" onClick={() => setModal("review")}>Complete human review</Btn>}
           {app.can("record_correction") && <Btn onClick={() => setModal("correct")}>Append correction</Btn>}
           {app.can("manage_complaints") && <Btn onClick={() => setModal("investigate")}>Open investigation</Btn>}
-          <Btn icon="download" onClick={() => exportReconstruction(app, l)}>Reconstruction PDF</Btn>
+          <Btn icon="download" onClick={() => exportReconstruction(app, l, d.reconstruction, evs)}>Reconstruction PDF</Btn>
         </>} />
+      {localActions > 0 && <Callout tone="info" title={`${localActions} action${localActions > 1 ? "s" : ""} on this application recorded in this browser`}>{local && local.final !== l.final ? <>Your journaled review set the decision to <strong>{local.final}</strong>. </> : null}This page is computed on the server from the database; actions recorded in this demo stay in this browser's journal until actions move to the server.</Callout>}
       <div className="decision-strip">
         <div><span className="ds-l">AI recommendation</span><OutcomeBadge v={l.aiRec} /><span className="xs muted">{systemName(l.aiSystemId)} v{mvById(l.modelVersionId)?.version}</span></div>
         <Icon name="chevron" />
@@ -108,10 +113,10 @@ export function LoanDetail({ id }: { id: string }) {
       {(failed.length > 0 || l.missing.length > 0) && <Callout tone={failed.length ? "danger" : "warn"} title={failed.length ? "Integrity verification failed for part of this record" : "Incomplete audit evidence"}>{failed.length > 0 && <>Ledger record{failed.length > 1 ? "s" : ""} {failed.map((e) => <Mono key={e.id}>{e.id}</Mono>)} no longer match{failed.length > 1 ? "" : "es"} the hash computed at ingestion. </>}{cov.filter((c) => c.status === "missing").map((c) => c.label).join(", ")}{cov.some((c) => c.status === "missing") && " expected but not captured."}</Callout>}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: "timeline", label: "Decision timeline", count: evs.length }, { id: "reconstruct", label: "Reconstruction" }, { id: "facts", label: "Application & factors" }, { id: "policy", label: "Policy in effect" }, { id: "compare", label: "Comparable applications" }, { id: "related", label: "Investigations & alerts", count: complaints.length + alerts.length }]} />
       {tab === "timeline" && <Timeline l={l} evs={evs} cov={cov} />}
-      {tab === "reconstruct" && <Reconstruct l={l} />}
+      {tab === "reconstruct" && <Reconstruct l={l} rec={d.reconstruction} evs={evs} />}
       {tab === "facts" && <Facts l={l} />}
       {tab === "policy" && pv && <Card title={`${POLICIES.find((p) => p.id === pv.policyId)?.name} v${pv.version}`} sub={`Effective ${fmtDate(pv.effectiveFrom)}${pv.effectiveTo ? ` – ${fmtDate(pv.effectiveTo)}` : " – present"} • ${pv.status}`} actions={<Btn size="sm" onClick={() => navigate("/app/policies", { id: pv.policyId, v: pv.id })}>Open policy history</Btn>}>
-        {pv.status === "superseded" && <Callout tone="info" title="Historical association preserved">This decision remains linked to {pv.id}, the version in effect on {fmtDate(l.appAt)}. Later versions ({s.policyVersions.filter((p) => p.policyId === pv.policyId && (p.effectiveFrom ?? 0) > (pv.effectiveFrom ?? 0) && p.status !== "draft").map((p) => `${p.id}: ${p.changeSummary}`).join(" ")}) do not apply retroactively.</Callout>}
+        {pv.status === "superseded" && <Callout tone="info" title="Historical association preserved">This decision remains linked to {pv.id}, the version in effect on {fmtDate(l.appAt)}. Later versions ({(d.laterVersions as { id: string; changeSummary: string }[]).map((p) => `${p.id}: ${p.changeSummary}`).join(" ")}) do not apply retroactively.</Callout>}
         <table className="tbl"><thead><tr><th>Rule</th><th>Application value</th><th>Limit in {pv.version}</th><th>Result</th></tr></thead><tbody>{l.checks.map((c) => <tr key={c.rule}><td>{c.label}</td><td>{c.value}</td><td>{c.limit}</td><td>{c.pass ? <Badge tone="slate">Pass</Badge> : <Badge tone="amber">Fail</Badge>}</td></tr>)}</tbody></table>
         {l.exception && <Callout tone="warn" title="Approved policy exception">Rule {l.exception.rule} — approved by {empName(l.exception.approvedBy)} on {fmtDateTime(l.exception.at)}. “{l.exception.note}”. Internal exceptions are deviations from institutional policy approved under documented authority; they are distinct from regulatory violations.</Callout>}
         <p className="muted sm">{pv.text}</p>
@@ -138,7 +143,7 @@ function Timeline({ l, evs, cov }: { l: Loan; evs: AIEvent[]; cov: ReturnType<ty
     <Card title="Chronological decision history" sub="Every entry is a preserved ledger record. Expand to inspect evidence. Missing expected events are shown explicitly." actions={<Btn size="sm" kind="ghost" onClick={() => setOpen(Object.fromEntries(evs.map((e) => [e.id, true])))}>Expand all</Btn>}>
       <ol className="tl">
         {evs.map((e) => {
-          const ok = app.store.verifyOne(e); const isOpen = open[e.id];
+          const ok = (e as any).ok ?? app.store.verifyOne(e); const isOpen = open[e.id];
           return <li key={e.id} className={cx("tl-i", "tl-" + e.type, !ok && "tl-bad")}>
             <div className="tl-dot" />
             <button className="tl-h" onClick={() => setOpen({ ...open, [e.id]: !isOpen })} aria-expanded={!!isOpen}>
@@ -172,11 +177,10 @@ export function EventDetail({ e, ok }: { e: AIEvent; ok: boolean }) {
   return <KV rows={rows} cols={2} />;
 }
 
-function Reconstruct({ l }: { l: Loan }) {
+function Reconstruct({ l, rec, evs }: { l: Loan; rec: Reconstruction; evs: (AIEvent & { ok: boolean })[] }) {
   const app = useApp();
-  const rec = useMemo(() => reconstruct(app.s, l, (e) => app.store.verifyOne(e)), [app.s, l]);
   return <div className="stack">
-    <Card title="Decision reconstruction" sub="Generated from preserved evidence only. LendTrace never re-runs a current model to stand in for a historical output." actions={<Btn size="sm" icon="download" onClick={() => exportReconstruction(app, l)}>PDF</Btn>}>
+    <Card title="Decision reconstruction" sub="Generated from preserved evidence only. LendTrace never re-runs a current model to stand in for a historical output." actions={<Btn size="sm" icon="download" onClick={() => exportReconstruction(app, l, rec, evs)}>PDF</Btn>}>
       <p className="recon-sum">{rec.summary}</p>
       <div className="legend-basis">{(["fact", "rationale", "attested", "missing", "integrity"] as const).map((b) => <span key={b} className={"basis b-" + b}>{BASIS_LABEL[b]}</span>)}</div>
     </Card>
@@ -190,17 +194,20 @@ function Facts({ l }: { l: Loan }) {
     <Card title="Application summary"><KV cols={2} rows={[["Application", <Mono>{l.id}</Mono>], ["Borrower reference", `${l.borrowerRef} (synthetic)`], ["Product", productLabel(l.product)], ["Purpose", l.purpose], ["Requested amount", fmtMoney(l.amount)], ["Term", l.termMonths ? `${l.termMonths} months` : "Revolving"], ["Channel", l.channel], ["Branch", branchName(l.branch)], ["Received", fmtDateTime(l.appAt)], ["Processing time", l.final === "pending" ? "In progress" : `${l.processingHours} hours`], ["Documents requested", l.docsRequested], ["Approved terms", l.apr != null ? `${fmtMoney(l.approvedAmount)} @ ${l.apr}% APR` : "—"]]} /></Card>
     <Card title="Underwriting factors" sub="Legitimate credit characteristics as recorded"><KV cols={2} rows={[["Credit score", l.score], ["Debt-to-income", l.dti + "%"], ["Loan-to-value", l.ltv != null ? l.ltv + "%" : "N/A"], ["Verified income", fmtMoney(l.income)], ["Delinquencies (24 mo)", l.delinq24], ["Revolving utilization", fmtPct(l.utilization, 0)], ["Employment", `${l.employmentYears} yrs`], ["Time at residence", `${l.residenceYears} yrs`], ["Thin credit file", l.thinFile ? "Yes" : "No"], ["Collateral value", fmtMoney(l.collateralValue)], ["Income doc. analysis", l.docAnalysis ? `${fmtMoney(l.docAnalysis.extractedIncome)} extracted (${l.docAnalysis.mismatchPct}% variance; vendor confidence ${l.docAnalysis.confidence})` : "Not performed"]]} /></Card>
     <Card title="AI recommendation" sub="Original output, preserved separately from the final decision"><KV cols={2} rows={[["System", systemName(l.aiSystemId)], ["Vendor", vendorName(AI_SYSTEMS.find((a) => a.id === l.aiSystemId)?.vendorId)], ["Model version", `v${mvById(l.modelVersionId)?.version} (${mvById(l.modelVersionId)?.validation.replace(/_/g, " ")})`], ["Recommendation", <OutcomeBadge v={l.aiRec} />], ["Score", l.aiScoreDefined && l.aiScore != null ? `${l.aiScore} — ${mvById(l.modelVersionId)?.outputSemantics}` : "Not provided by source (no score defined)"], ["Reason codes", l.aiReasonCodes.map((c) => `${c.code}: ${c.text}`).join("; ") || "None provided"]]} /></Card>
-    <Card title="Monitoring information" sub="Restricted to authorized compliance roles. Never a decision input.">{prot ? <><KV cols={3} rows={[["Cohort (synthetic)", l.mon.cohort], ["Age band", l.mon.ageBand], ["Sex", l.mon.sex]]} /><p className="muted xs">Synthetic, abstractly labeled and not inferred from names, addresses or other proxies. Access is logged.</p></> : <Restricted reason="Your role does not have access to protected monitoring information. Lending decision-makers are excluded by design." />}</Card>
+    <Card title="Monitoring information" sub="Restricted to authorized compliance roles. Never a decision input.">{prot ? <><KV cols={3} rows={[["Cohort (synthetic)", l.mon?.cohort ?? "—"], ["Age band", l.mon?.ageBand ?? "—"], ["Sex", l.mon?.sex ?? "—"]]} /><p className="muted xs">Synthetic, abstractly labeled and not inferred from names, addresses or other proxies. Access is logged.</p></> : <Restricted reason="Your role does not have access to protected monitoring information. Lending decision-makers are excluded by design." />}</Card>
   </div>;
 }
 
 function Compare({ l }: { l: Loan }) {
-  const app = useApp(); const { s } = app;
+  const app = useApp();
   const [tol, setTol] = useState({ score: 20, dti: 3 });
-  const comp = useMemo(() => comparables(s, l, { scoreTol: tol.score, dtiTol: tol.dti }), [s, l, tol]);
-  const [sel, setSel] = useState<string | null>(comp.matches.find((m) => !m.sameOutcome)?.loan.id ?? comp.matches[0]?.loan.id ?? null);
-  const other = sel ? s.loanById.get(sel) : undefined;
+  const v = useView<any>(app.inst, app.role, "loanCompare", { id: l.id, score: tol.score, dti: tol.dti });
+  const comp: { matches: { loan: Loan; sim: number; sameOutcome: boolean }[]; approved: number; declined: number; differentOutcome: number; overrides: any[]; notices: any[] } = v.data ?? { matches: [], approved: 0, declined: 0, differentOutcome: 0, overrides: [], notices: [] };
+  const [selS, setSel] = useState<string | null>(null);
+  const sel = selS ?? comp.matches.find((m) => !m.sameOutcome)?.loan.id ?? comp.matches[0]?.loan.id ?? null;
+  const other = sel ? comp.matches.find((m) => m.loan.id === sel)?.loan : undefined;
   const prot = app.can("view_protected");
+  if (!v.data) return <ViewStatus v={v} what="comparable applications" />;
   return <div className="stack">
     <Card title="Similarly situated applications" sub="Same product; similar score, DTI, income, delinquency history and timing. Descriptive only — differences prompt review, they do not establish cause."
       actions={<><Select ariaLabel="Score tolerance" value={String(tol.score)} onChange={(v) => setTol({ ...tol, score: +v })} options={[10, 20, 30].map((x) => ({ value: String(x), label: `Score ±${x}` }))} /><Select ariaLabel="DTI tolerance" value={String(tol.dti)} onChange={(v) => setTol({ ...tol, dti: +v })} options={[2, 3, 5].map((x) => ({ value: String(x), label: `DTI ±${x} pts` }))} /></>}>
@@ -209,15 +216,16 @@ function Compare({ l }: { l: Loan }) {
         cols={[{ key: "id", label: "Application", render: (m) => <Mono>{m.loan.id}</Mono> }, { key: "date", label: "Date", render: (m) => fmtDate(m.loan.appAt) }, { key: "sc", label: "Score", align: "right", render: (m) => m.loan.score }, { key: "dti", label: "DTI", align: "right", render: (m) => m.loan.dti + "%" }, { key: "inc", label: "Income", align: "right", render: (m) => fmtMoney(m.loan.income) }, { key: "ai", label: "AI", render: (m) => <OutcomeBadge v={m.loan.aiRec} /> }, { key: "f", label: "Final", render: (m) => <OutcomeBadge v={m.loan.final} /> }, { key: "p", label: "Policy", render: (m) => <Mono>{m.loan.policyVersionId}</Mono> }, { key: "sim", label: "Similarity", align: "right", render: (m) => (m.sim * 100).toFixed(0) + "%", sort: (m) => m.sim }]} />
     </Card>
     {other && <Card title="Side-by-side comparison" sub="Differences highlighted. Inspect why treatment differed using recorded evidence.">
-      <SideBySide a={l} b={other} prot={prot} />
+      <SideBySide a={l} b={other} prot={prot} ovs={comp.overrides} notices={comp.notices} />
     </Card>}
   </div>;
 }
 
-export function SideBySide({ a, b, prot }: { a: Loan; b: Loan; prot: boolean }) {
+export function SideBySide({ a, b, prot, ovs, notices }: { a: Loan; b: Loan; prot: boolean; ovs?: Override[]; notices?: AANotice[] }) {
   const app = useApp();
-  const ova = a.overrideId ? app.s.overrides.find((o) => o.id === a.overrideId) : undefined, ovb = b.overrideId ? app.s.overrides.find((o) => o.id === b.overrideId) : undefined;
-  const na = a.noticeId ? app.s.notices.find((n) => n.id === a.noticeId) : undefined, nb = b.noticeId ? app.s.notices.find((n) => n.id === b.noticeId) : undefined;
+  const O = ovs ?? app.s.overrides, N = notices ?? app.s.notices;
+  const ova = a.overrideId ? O.find((o) => o.id === a.overrideId) : undefined, ovb = b.overrideId ? O.find((o) => o.id === b.overrideId) : undefined;
+  const na = a.noticeId ? N.find((n) => n.id === a.noticeId) : undefined, nb = b.noticeId ? N.find((n) => n.id === b.noticeId) : undefined;
   const rows: [string, ReactNode, ReactNode, boolean][] = [
     ["Application", <LoanLink id={a.id} />, <LoanLink id={b.id} />, false], ["Received", fmtDate(a.appAt), fmtDate(b.appAt), false], ["Branch", branchName(a.branch), branchName(b.branch), a.branch !== b.branch],
     ["Amount", fmtMoney(a.amount), fmtMoney(b.amount), Math.abs(a.amount - b.amount) / a.amount > 0.15], ["Credit score", a.score, b.score, Math.abs(a.score - b.score) > 15], ["DTI", a.dti + "%", b.dti + "%", Math.abs(a.dti - b.dti) > 2],
@@ -229,7 +237,7 @@ export function SideBySide({ a, b, prot }: { a: Loan; b: Loan; prot: boolean }) 
     ["Reviewer", empName(a.reviewer), empName(b.reviewer), a.reviewer !== b.reviewer], ["Final decision", <OutcomeBadge v={a.final} />, <OutcomeBadge v={b.final} />, isApproved(a) !== isApproved(b)],
     ["Final reasons", a.finalReasons.map((r) => r.text).join("; ") || "—", b.finalReasons.map((r) => r.text).join("; ") || "—", false], ["Notice reasons", na?.reasons.join("; ") ?? "—", nb?.reasons.join("; ") ?? "—", false],
     ["APR", a.apr ?? "—", b.apr ?? "—", false],
-    ...(prot ? [["Monitoring cohort (restricted)", a.mon.cohort, b.mon.cohort, a.mon.cohort !== b.mon.cohort] as [string, ReactNode, ReactNode, boolean]] : []),
+    ...(prot ? [["Monitoring cohort (restricted)", a.mon?.cohort ?? "—", b.mon?.cohort ?? "—", a.mon?.cohort !== b.mon?.cohort] as [string, ReactNode, ReactNode, boolean]] : []),
   ];
   return <><table className="tbl sbs"><thead><tr><th>Characteristic</th><th>Subject</th><th>Comparable</th></tr></thead><tbody>{rows.map(([k, x, y, d]) => <tr key={k} className={d ? "diff" : ""}><td>{k}</td><td>{x}</td><td>{y}</td></tr>)}</tbody></table>{!prot && <p className="muted xs">Monitoring information hidden for your role.</p>}</>;
 }
@@ -266,13 +274,12 @@ function CorrectionModal({ evs, onClose }: { evs: AIEvent[]; onClose: () => void
   </Modal>;
 }
 
-async function exportReconstruction(app: ReturnType<typeof useApp>, l: Loan) {
-  const rec = reconstruct(app.s, l, (e) => app.store.verifyOne(e));
+async function exportReconstruction(app: ReturnType<typeof useApp>, l: Loan, rec: Reconstruction, evsIn: (AIEvent & { ok: boolean })[]) {
   const b = await new PdfBuilder(`Decision Reconstruction — ${l.id}`, `${productLabel(l.product)} • generated from preserved evidence`, { generatedAt: fmtDateTime(Date.now()), generatedBy: empName(app.user), institution: "Synthetic demo institution", classification: "Confidential — internal" }).init();
   b.h1("Summary"); b.callout(rec.summary, rec.missing.length || rec.integrity.failed.length ? "warn" : "info");
   for (const sec of rec.sections) { b.h1(sec.title); b.table(["Basis", "Statement"], sec.items.map((i) => [BASIS_LABEL[i.basis], i.text + (i.ref ? ` [${i.ref}]` : "")]), [22, 78]); }
-  const evs = (app.s.eventsByLoan.get(l.id) || []).slice().sort((x, y) => x.at - y.at);
-  b.h1("Ledger records"); b.table(["Event", "Time", "Type", "Hash (prefix)", "Integrity"], evs.map((e) => [e.id, fmtDateTime(e.at), e.type, e.hash.slice(0, 16), app.store.verifyOne(e) ? "Verified" : "FAILED"]), [14, 20, 22, 26, 12]);
+  const evs = evsIn.slice().sort((x, y) => x.at - y.at);
+  b.h1("Ledger records"); b.table(["Event", "Time", "Type", "Hash (prefix)", "Integrity"], evs.map((e) => [e.id, fmtDateTime(e.at), e.type, e.hash.slice(0, 16), e.ok ? "Verified" : "FAILED"]), [14, 20, 22, 26, 12]);
   const out = await b.save(); download(`LendTrace_Reconstruction_${l.id}.pdf`, out.bytes as BlobPart, "application/pdf");
   if (app.can("export_reports")) app.act("report.generated", { report: "reconstruction", title: `Decision reconstruction ${l.id}`, format: "pdf" });
 }

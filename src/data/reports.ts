@@ -47,7 +47,7 @@ export async function evidencePackage(st: Store, c: Complaint, user: string, rol
     const comp = comparables(s, l, { limit: 12 });
     b.para(`Applications with the same product and similar legitimate credit characteristics (score ±20, DTI ±3 points, income ±25%, same delinquency count, within 240 days). Descriptive comparison only — not a causal or legal finding.`);
     const canProtected = role === "compliance_officer" || role === "internal_auditor";
-    b.table(["Application", "Date", "Score", "DTI", "Income", "AI rec", "Final", "Policy", canProtected ? "Cohort (restricted)" : "Monitoring"], [[l.id + " (subject)", fmtDate(l.appAt), l.score, l.dti, fmtMoney(l.income), l.aiRec, l.final, l.policyVersionId, canProtected ? l.mon.cohort : "Restricted"], ...comp.matches.map((m) => [m.loan.id, fmtDate(m.loan.appAt), m.loan.score, m.loan.dti, fmtMoney(m.loan.income), m.loan.aiRec, m.loan.final, m.loan.policyVersionId, canProtected ? m.loan.mon.cohort : "Restricted"])], [17, 11, 7, 7, 11, 9, 10, 12, 14], { highlight: (r) => (r[6] !== l.final && String(r[0]) !== l.id + " (subject)" ? "warn" : null) });
+    b.table(["Application", "Date", "Score", "DTI", "Income", "AI rec", "Final", "Policy", canProtected ? "Cohort (restricted)" : "Monitoring"], [[l.id + " (subject)", fmtDate(l.appAt), l.score, l.dti, fmtMoney(l.income), l.aiRec, l.final, l.policyVersionId, canProtected ? l.mon?.cohort ?? "Not loaded" : "Restricted"], ...comp.matches.map((m) => [m.loan.id, fmtDate(m.loan.appAt), m.loan.score, m.loan.dti, fmtMoney(m.loan.income), m.loan.aiRec, m.loan.final, m.loan.policyVersionId, canProtected ? m.loan.mon?.cohort ?? "Not loaded" : "Restricted"])], [17, 11, 7, 7, 11, 9, 10, 12, 14], { highlight: (r) => (r[6] !== l.final && String(r[0]) !== l.id + " (subject)" ? "warn" : null) });
     b.para(`${comp.matches.length} comparable(s): ${comp.approved} approved, ${comp.declined} declined; ${comp.differentOutcome} with an outcome different from the subject application.`);
   }
   b.h1("9. Supporting evidence");
@@ -191,7 +191,7 @@ export function reportCsv(st: Store, id: ReportId, f: Filters, canProtected: boo
 }
 
 export function loansCsv(loans: import("./types").Loan[], canProtected: boolean) {
-  return toCsv(loans.map((l) => ({ id: l.id, application_date: new Date(l.appAt).toISOString().slice(0, 10), product: l.product, branch: l.branch, amount: l.amount, score: l.score, dti: l.dti, ltv: l.ltv ?? "", ai_system: l.aiSystemId, model_version: mvById(l.modelVersionId)?.version, ai_recommendation: l.aiRec, ai_reason_codes: l.aiReasonCodes.map((c) => c.code).join(";"), policy_version: l.policyVersionId, human_review: l.reviewStatus, final_decision: l.final, final_reasons: l.finalReasons.map((r) => r.code).join(";"), apr: l.apr ?? "", ...(canProtected ? { monitoring_cohort: l.mon.cohort, monitoring_age_band: l.mon.ageBand } : {}) })));
+  return toCsv(loans.map((l) => ({ id: l.id, application_date: new Date(l.appAt).toISOString().slice(0, 10), product: l.product, branch: l.branch, amount: l.amount, score: l.score, dti: l.dti, ltv: l.ltv ?? "", ai_system: l.aiSystemId, model_version: mvById(l.modelVersionId)?.version, ai_recommendation: l.aiRec, ai_reason_codes: l.aiReasonCodes.map((c) => c.code).join(";"), policy_version: l.policyVersionId, human_review: l.reviewStatus, final_decision: l.final, final_reasons: l.finalReasons.map((r) => r.code).join(";"), apr: l.apr ?? "", ...(canProtected ? { monitoring_cohort: l.mon?.cohort ?? "", monitoring_age_band: l.mon?.ageBand ?? "" } : {}) })));
 }
 
 export { draftResponse };

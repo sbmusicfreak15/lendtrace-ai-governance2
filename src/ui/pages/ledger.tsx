@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { apiGet, useView } from "../api";
+import { ViewStatus, LocalActionsNote } from "../view";
 import { useApp, useRoute, navigate, rangeBounds } from "../ctx";
 import { PageHeader, Card, Table, Btn, Select, Badge, Tabs, Mono, Callout, Drawer, download, Stat, LineChart, HBars, KV } from "../components";
 import { ProvBadge, Emp, SimTag, LoanLink } from "../domain";
@@ -11,12 +13,14 @@ import type { AIEvent } from "../../data/types";
 const TYPES = ["application_received", "ai_model_execution", "document_analysis", "automated_recommendation", "human_review", "human_override", "policy_evaluation", "exception_approval", "final_decision", "adverse_action_notice", "compliance_ai_interaction", "model_update", "vendor_approval", "risk_alert", "investigation_finding", "corrective_action", "record_correction", "unauthorized_ai_alert", "user_action"];
 
 export function LedgerPage() {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const app = useApp(); const { query } = useRoute();
   const view = query.view ?? "events";
+  const head = useView<{ head: { count: number; headHash: string } }>(app.inst, app.role, "ledgerEvents", { pg: 0 }).data?.head;
   return (
     <div className="page">
       <PageHeader title="AI Activity Ledger" sub="Append-only, hash-chained system of record for observable AI-related activity. Corrections are appended as new linked events; nothing is silently modified."
-        actions={<Badge tone="slate">{fmtNum(s.events.length)} records • head {s.events[s.events.length - 1]?.hash.slice(0, 10)}…</Badge>} />
+        actions={head ? <Badge tone="slate">{fmtNum(head.count)} records in the database • head {head.headHash.slice(0, 10)}…</Badge> : undefined} />
+      <LocalActionsNote />
       <Tabs value={view} onChange={(v) => navigate("/app/ledger", { view: v === "events" ? undefined : v })} tabs={[{ id: "events", label: "Events" }, { id: "coverage", label: "Audit coverage" }, { id: "integrity", label: "Integrity verification" }]} />
       {view === "events" && <Events />}
       {view === "coverage" && <Coverage />}
@@ -26,18 +30,29 @@ export function LedgerPage() {
 }
 
 function Events() {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const app = useApp(); const { query } = useRoute();
   const [q, setQ] = useState(query.q ?? query.loan ?? "");
   const [type, setType] = useState(query.type ?? ""); const [sys, setSys] = useState(query.system ?? ""); const [prov, setProv] = useState(""); const [dept, setDept] = useState(query.dept ?? ""); const [flag, setFlag] = useState(query.flag ?? "");
-  const [sel, setSel] = useState<AIEvent | null>(query.event ? s.eventById.get(query.event) ?? null : null);
+  const [qd, setQd] = useState(q);
+  useEffect(() => { const t = setTimeout(() => setQd(q), 300); return () => clearTimeout(t); }, [q]);
+  const [pg, setPg] = useState(0);
   const bounds = rangeBounds(app.range);
-  const rows = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    return s.events.filter((e) => e.at >= (bounds.from ?? 0) && (!type || e.type === type) && (!sys || e.systemId === sys) && (!prov || e.provenance === prov) && (!dept || e.department === dept) && (!flag || e.riskFlags?.includes(flag)) && (!query.ai || !!e.systemId) &&
-      (!t || e.id.toLowerCase().includes(t) || (e.loanId ?? "").toLowerCase().includes(t) || (e.caseId ?? "").toLowerCase().includes(t) || e.summary.toLowerCase().includes(t) || e.actor.toLowerCase().includes(t) || empName(e.actor).toLowerCase().includes(t)));
-  }, [s, q, type, sys, prov, dept, flag, bounds.from, query.ai]);
-  const exportRows = () => rows.map((e) => ({ id: e.id, seq: e.seq, type: e.type, occurred: new Date(e.at).toISOString(), ingested: new Date(e.ingestedAt).toISOString(), loan: e.loanId ?? "", case: e.caseId ?? "", actor: e.actor, role: e.actorRole, system: e.systemId ?? "", model_version: e.modelVersion ?? "", recommendation: e.recommendation ?? "", final: e.finalDecision ?? "", reason_codes: (e.reasonCodes ?? []).join(";"), policy: e.policyVersion ?? "", provenance: e.provenance, hash: e.hash, prev_hash: e.prevHash, summary: e.summary }));
-  const related = sel ? s.events.filter((x) => x.id !== sel.id && ((sel.loanId && x.loanId === sel.loanId) || x.corrects === sel.id || sel.corrects === x.id)).slice(0, 20) : [];
+  const filters = { q: qd.trim() || undefined, type, system: sys, provenance: prov, dept, flag, ai: query.ai ? "1" : undefined, from: bounds.from };
+  const fkey = JSON.stringify(filters);
+  useEffect(() => { setPg(0); }, [fkey]);
+  const v = useView<{ total: number; page: number; pageSize: number; events: (AIEvent & { ok: boolean })[] }>(app.inst, app.role, "ledgerEvents", { ...filters, pg });
+  const [selId, setSelId] = useState<string | null>(query.event ?? null);
+  const listed = v.data?.events.find((e) => e.id === selId);
+  const detail = useView<{ event: AIEvent & { ok: boolean }; related: { id: string; type: string; summary: string }[] }>(app.inst, app.role, selId ? "ledgerEvent" : null, { id: selId ?? "" });
+  const sel = detail.data?.event ?? listed ?? null;
+  const exportRows = async (fmt: "csv" | "json") => {
+    try {
+      const r = await apiGet<{ total: number; limit: number; rows: Record<string, unknown>[] }>({ op: "view", name: "ledgerExport", tenant: app.inst, ...filters }, app.role);
+      if (r.total > r.limit) app.toast(`Exported the newest ${r.limit.toLocaleString()} of ${r.total.toLocaleString()} matching records. Narrow the filters for a complete export.`, "info");
+      if (fmt === "csv") download("lendtrace_ledger.csv", toCsv(r.rows), "text/csv"); else download("lendtrace_ledger.json", JSON.stringify(r.rows, null, 1), "application/json");
+    } catch (e) { app.toast("Export failed: " + (e as Error).message, "error"); }
+  };
+  const total = v.data?.total ?? 0; const size = v.data?.pageSize ?? 30; const pages = Math.max(1, Math.ceil(total / size));
   return <>
     <div className="filters">
       <input className="inp grow" placeholder="Search event ID, application, case, actor or text" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search ledger" />
@@ -46,11 +61,11 @@ function Events() {
       <Select ariaLabel="Department" value={dept} onChange={setDept} options={[{ value: "", label: "All departments" }, ...DEPARTMENTS.map((d) => ({ value: d, label: d }))]} />
       <Select ariaLabel="Provenance" value={prov} onChange={setProv} options={[{ value: "", label: "Any provenance" }, ...["source_system", "imported", "manually_attested", "simulated", "lendtrace_generated"].map((p) => ({ value: p, label: p.replace(/_/g, " ") }))]} />
       <Select ariaLabel="Risk flag" value={flag} onChange={setFlag} options={[{ value: "", label: "Any risk flag" }, ...["insufficient_documentation", "exceeds_authority", "delivery_evidence_missing", "income_mismatch", "possible_member_pii", "unapproved_ai_tool"].map((p) => ({ value: p, label: p.replace(/_/g, " ") }))]} />
-      <Btn icon="download" onClick={() => download("lendtrace_ledger.csv", toCsv(exportRows()), "text/csv")}>CSV</Btn>
-      <Btn icon="download" onClick={() => download("lendtrace_ledger.json", JSON.stringify(exportRows(), null, 1), "application/json")}>JSON</Btn>
+      <Btn icon="download" onClick={() => exportRows("csv")}>CSV</Btn>
+      <Btn icon="download" onClick={() => exportRows("json")}>JSON</Btn>
     </div>
-    <Card pad={false}>
-      <Table rows={rows} rowKey={(e) => e.id} onRow={setSel} initialSort={{ key: "seq", dir: -1 }} dense pageSize={30}
+    {!v.data ? <ViewStatus v={v} what="ledger records" /> : <Card pad={false}>
+      <Table rows={v.data.events} rowKey={(e) => e.id} onRow={(e) => setSelId(e.id)} initialSort={{ key: "seq", dir: -1 }} dense pageSize={size}
         cols={[
           { key: "seq", label: "Seq", sort: (e) => e.seq, render: (e) => <Mono>{e.id}</Mono> },
           { key: "at", label: "Occurred", sort: (e) => e.at, render: (e) => fmtDateTime(e.at) },
@@ -61,12 +76,16 @@ function Events() {
           { key: "sum", label: "Summary", render: (e) => <span className="ell-2 sm">{e.summary}</span>, width: "34%" },
           { key: "prov", label: "Provenance", render: (e) => <ProvBadge v={e.provenance} /> },
         ]} />
-    </Card>
-    <Drawer open={!!sel} onClose={() => setSel(null)} title={sel?.id ?? ""} sub={sel ? sel.type.replace(/_/g, " ") : ""}>
-      {sel && <>
-        <EventDetail e={sel} ok={app.store.verifyOne(sel)} />
+      <div className="row gap-s pad" style={{ justifyContent: "space-between" }}>
+        <span className="muted sm">{total ? `${(pg * size + 1).toLocaleString()}–${Math.min(total, (pg + 1) * size).toLocaleString()} of ${total.toLocaleString()} records` : "No matching records"}{v.loading ? " • updating…" : ""}</span>
+        <span className="row gap-xs"><Btn size="sm" disabled={pg === 0} onClick={() => setPg(pg - 1)}>Newer</Btn><span className="muted xs">Page {pg + 1} of {pages.toLocaleString()}</span><Btn size="sm" disabled={pg + 1 >= pages} onClick={() => setPg(pg + 1)}>Older</Btn></span>
+      </div>
+    </Card>}
+    <Drawer open={!!selId} onClose={() => setSelId(null)} title={selId ?? ""} sub={sel ? sel.type.replace(/_/g, " ") : ""}>
+      {!sel ? <ViewStatus v={detail} what="this record" /> : <>
+        <EventDetail e={sel} ok={sel.ok} />
         {sel.loanId && <p><Btn size="sm" onClick={() => navigate(`/app/loans/${sel.loanId}`)}>Open application {sel.loanId}</Btn></p>}
-        {related.length > 0 && <><h4>Related records</h4>{related.map((r) => <button key={r.id} className="list-i btnlike" onClick={() => setSel(r)}><Mono>{r.id}</Mono><span className="sm ell">{r.type.replace(/_/g, " ")} — {r.summary}</span></button>)}</>}
+        {(detail.data?.related.length ?? 0) > 0 && <><h4>Related records</h4>{detail.data!.related.map((r) => <button key={r.id} className="list-i btnlike" onClick={() => setSelId(r.id)}><Mono>{r.id}</Mono><span className="sm ell">{r.type.replace(/_/g, " ")} — {r.summary}</span></button>)}</>}
         <Callout tone="info">This record cannot be edited through the application. To correct it, append a correction from the application page; the original stays preserved and both are hash-chained.</Callout>
       </>}
     </Drawer>
@@ -74,12 +93,11 @@ function Events() {
 }
 
 function Coverage() {
-  const app = useApp(); const { s } = app;
+  const app = useApp();
   const bounds = rangeBounds(app.range);
-  const loans = filterLoans(s.loans, bounds);
-  const cov = useMemo(() => coverageSummary(s, loans), [s, loans.length]);
-  const byType = Object.entries(cov.gaps.reduce((m: Record<string, number>, g) => ((m[g.type] = (m[g.type] || 0) + 1), m), {})).map(([label, value]) => ({ label: label.replace(/_/g, " "), value }));
-  const late = s.events.filter((e) => e.coverage === "late" && e.at >= (bounds.from ?? 0)).length;
+  const v = useView<any>(app.inst, app.role, "coverage", { from: bounds.from });
+  if (!v.data) return <ViewStatus v={v} what="audit coverage" />;
+  const cov = v.data; const byType = cov.byType; const late = cov.late;
   return <div className="stack">
     <div className="kpis kpis-5">
       <Stat label="Coverage" value={fmtPct(cov.pct, 2)} sub="captured ÷ expected" tone={cov.pct < 0.99 ? "warn" : undefined} />
@@ -94,20 +112,27 @@ function Coverage() {
       <Card title="Missing events by type"><HBars items={byType} /></Card>
     </div>
     <Card title="Applications with missing expected events" pad={false}>
-      <Table rows={cov.gaps} rowKey={(g) => g.loanId + g.type} onRow={(g) => navigate(`/app/loans/${g.loanId}`)} dense cols={[{ key: "l", label: "Application", render: (g) => <LoanLink id={g.loanId} /> }, { key: "t", label: "Missing event", render: (g) => g.type.replace(/_/g, " ") }, { key: "p", label: "Product", render: (g) => s.loanById.get(g.loanId)?.product }, { key: "d", label: "Decision", render: (g) => s.loanById.get(g.loanId)?.final }]} />
+      <Table rows={cov.gaps as { loanId: string; type: string; product?: string; final?: string }[]} rowKey={(g) => g.loanId + g.type} onRow={(g) => navigate(`/app/loans/${g.loanId}`)} dense cols={[{ key: "l", label: "Application", render: (g) => <LoanLink id={g.loanId} /> }, { key: "t", label: "Missing event", render: (g) => g.type.replace(/_/g, " ") }, { key: "p", label: "Product", render: (g) => g.product }, { key: "d", label: "Decision", render: (g) => g.final }]} />
     </Card>
   </div>;
 }
 
 function Integrity() {
-  const app = useApp(); const { s } = app; const v = s.lastVerification;
+  const app = useApp(); const { s } = app; const local = s.lastVerification;
+  const [run, setRun] = useState(false);
+  const v = useView<{ checked: number; failures: { id: string; seq: number; kind: string; loanId?: string }[]; ms: number; headHash: string; at: number }>(app.inst, app.role, run ? "verify" : null, { user: app.user });
+  useEffect(() => { if (v.data && run) app.toast(v.data.failures.length ? `${v.data.failures.length} integrity failure(s) detected in the database` : "All database records verified", v.data.failures.length ? "error" : "ok"); }, [v.data]);
+  const r = v.data;
   return <div className="stack">
-    <Card title="Hash-chain verification" sub="Recomputes SHA-256 over each record's canonical content plus the previous record's hash, and checks every link." actions={app.can("verify_integrity") ? <Btn kind="primary" icon="hash" onClick={() => { const r = app.store.verify(app.user); app.toast(r.failures.length ? `${r.failures.length} integrity failure(s) detected` : "All records verified", r.failures.length ? "error" : "ok"); }}>Run verification</Btn> : <Badge tone="slate">Read-only</Badge>}>
-      {v ? <KV cols={3} rows={[["Last run", fmtDateTime(v.at)], ["Run by", empName(v.by)], ["Duration", `${v.ms} ms`], ["Records checked", fmtNum(v.checked)], ["Failures", v.failures.length ? <Badge tone="red">{v.failures.length}</Badge> : <Badge tone="indigo">0</Badge>], ["Chain head", <Mono>{v.headHash.slice(0, 32)}…</Mono>]]} /> : <p className="muted">Not run yet in this session. Click “Run verification”.</p>}
-      {v && v.failures.length > 0 && <>
+    <Card title="Hash-chain verification (database)" sub="Recomputes SHA-256 over each stored record's canonical content plus the previous record's hash, and checks every link, on the server over the records in Postgres." actions={app.can("verify_integrity") ? <Btn kind="primary" icon="hash" onClick={() => { if (run) v.reload(); else setRun(true); }}>Run verification</Btn> : <Badge tone="slate">Read-only</Badge>}>
+      {r ? <KV cols={3} rows={[["Last run", fmtDateTime(r.at)], ["Run by", empName(app.user)], ["Duration", `${r.ms} ms`], ["Records checked", fmtNum(r.checked)], ["Failures", r.failures.length ? <Badge tone="red">{r.failures.length}</Badge> : <Badge tone="indigo">0</Badge>], ["Chain head", <Mono>{r.headHash.slice(0, 32)}…</Mono>]]} /> : run ? <ViewStatus v={v} what="the verification" /> : <p className="muted">Not run yet in this session. Click “Run verification”.</p>}
+      {r && r.failures.length > 0 && <>
         <Callout tone="danger" title="Altered records detected">The following records' stored content no longer matches the hash computed at ingestion. This is what an out-of-band database edit looks like. The chain links remain intact, which localizes the change to these records.</Callout>
-        <table className="tbl"><thead><tr><th>Event</th><th>Seq</th><th>Failure</th><th>Application</th><th /></tr></thead><tbody>{v.failures.map((f) => <tr key={f.id + f.kind}><td><Mono>{f.id}</Mono></td><td>{f.seq}</td><td>{f.kind.replace(/_/g, " ")}</td><td>{f.loanId ? <LoanLink id={f.loanId} /> : "—"}</td><td><Btn size="sm" onClick={() => navigate("/app/ledger", { event: f.id })}>Inspect</Btn></td></tr>)}</tbody></table>
+        <table className="tbl"><thead><tr><th>Event</th><th>Seq</th><th>Failure</th><th>Application</th><th /></tr></thead><tbody>{r.failures.map((f) => <tr key={f.id + f.kind}><td><Mono>{f.id}</Mono></td><td>{f.seq}</td><td>{f.kind.replace(/_/g, " ")}</td><td>{f.loanId ? <LoanLink id={f.loanId} /> : "—"}</td><td><Btn size="sm" onClick={() => navigate("/app/ledger", { event: f.id })}>Inspect</Btn></td></tr>)}</tbody></table>
       </>}
+    </Card>
+    <Card title="Verification in this browser" sub="The same check over the records loaded into this browser plus any actions journaled here (used by the examination-readiness score)." actions={app.can("verify_integrity") ? <Btn icon="hash" onClick={() => { if (!s.full) { app.toast("Records are still loading from the database. Try again in a moment.", "info"); return; } const x = app.store.verify(app.user); app.toast(x.failures.length ? `${x.failures.length} integrity failure(s) detected` : "All records verified", x.failures.length ? "error" : "ok"); }}>Verify in browser</Btn> : undefined}>
+      {local ? <KV cols={3} rows={[["Last run", fmtDateTime(local.at)], ["Records checked", fmtNum(local.checked)], ["Failures", local.failures.length]]} /> : <p className="muted sm">Not run in this session.</p>}
     </Card>
     <Card title="How it works — and what it is not">
       <ol className="steps">

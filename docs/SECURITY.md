@@ -1,4 +1,4 @@
-# LendTrace security design: database layer and Encompass connector
+# LendTrace security design: database layer, dataset API and Encompass connector
 
 **Status:** a prototype hardened for demonstration. It runs on synthetic data and a **mock** Encompass API.
 It is **not** production-secure, not certified (SOC 2 or otherwise), and not a statement of compliance with GLBA,
@@ -23,16 +23,29 @@ Encompass ──signed webhook──▶ /api/encompass/webhook ──▶ receipt
                       lt_app reads ◀──┘──▶ verifier + MAC-signed checkpoints
 ```
 
+The synthetic demo dataset lives in the same database:
+
+```
+build (owner) ── scripts/seed.mjs ──▶ lt.ds_* tables (one transaction per tenant, RLS forced)
+                                             │
+browser ── GET /api/data ──▶ lt_app (tenant set per transaction) ──▶ server views (analytics, reconstruction)
+                  │                                                   └─▶ raw records for the browser store
+                  └──▶ lt_fairlending (lt.ds_monitoring only, for fair lending views and protected roles)
+```
+
 | Component | Where |
 |---|---|
 | Schema, roles, RLS, ledger, retention | `db/migrations/001_core.sql` |
+| Synthetic dataset tables (RLS forced, read-only roles) | `db/migrations/002_dataset.sql` |
+| Dataset seeding (build time, owner) | `scripts/seed.mjs`, `server/seedPlan.js` |
+| Dataset reads and server views | `server/dataset.js`, `api/data.js`, `src/data/views.ts` |
 | Migration runner (build time, owner) | `scripts/migrate.mjs` |
 | Keys, encryption, pseudonyms | `server/keys.js` |
 | Webhook verification and flow | `server/encompass/signature.js`, `notification.js`, `webhook.js` |
 | Encompass API client and mock | `server/encompass/client.js`, `mock.js` |
 | Mapping and field minimization | `server/encompass/mapping.js`, `fields.js` |
 | Queue, retry, dead-letter, reconciliation | `server/encompass/worker.js`, `connector.js` |
-| Endpoints | `api/ingest.js`, `api/encompass/*`, `api/jobs/*`, `api/connector.js`, `api/health.js`, `api/selftest.js` |
+| Endpoints | `api/ingest.js`, `api/encompass/*`, `api/jobs/*`, `api/connector.js`, `api/data.js`, `api/health.js`, `api/selftest.js` |
 
 ---
 
@@ -50,7 +63,8 @@ Encompass ──signed webhook──▶ /api/encompass/webhook ──▶ receipt
 | **Repudiation** | "We never received that event" | Every accept, reject, duplicate, retry and dead-letter is written to `lt.ingest_audit` with a request id; receipts are stored per event id | Audit rows are purgeable after their retention period, through the audited purge path only |
 | **Information disclosure** | Tenant A reads tenant B | Postgres row-level security on every tenant table (FORCEd, so it applies to the owner too, except `connector_jobs` whose cross-tenant view is limited to tenant ids); transaction-local `lt.tenant_id`; verified by the self-test | A SQL-injection bug could reset the tenant setting. Mitigation: parameterized queries everywhere, and no dynamic SQL from input. |
 | | Borrower PII in storage or logs | Field Reader requests only configured decision fields; a deny-list refuses identifier fields (names, SSNs, dates of birth); condition titles and comments are dropped; loan GUIDs and user ids are pseudonymized with per-tenant HMAC keys; the loan GUID needed for fetch-back is AES-256-GCM encrypted; free text is encrypted; the logger redacts by key name and by pattern (GUIDs, tokens, API keys, SSNs, emails, connection strings) and never logs bodies | The field map is a placeholder until an institution confirms its fields |
-| | Protected-class monitoring data misuse | Separate `lt.monitoring_data` table readable only by `lt_fairlending`; runtime roles cannot read it; never a mapping input | Nothing populates it yet |
+| | Protected-class monitoring data misuse | Separate tables (`lt.monitoring_data`, and `lt.ds_monitoring` for the synthetic dataset) readable only by `lt_fairlending`; `lt_app` and `lt_ingest` cannot read them; never a decision or mapping input. The dataset API reads monitoring data through `lt_fairlending` only for fair lending views and for demo roles allowed protected data; the cached server state never holds it; loan-level values are returned only to protected roles (aggregate-only roles get aggregates) | Demo roles are not authenticated (next row) |
+| | A viewer picks another tenant or role on `/api/data` | Demo mode only (`401` otherwise); the tenant must be one of the two synthetic demo tenants; the demo role (`x-lt-role`) selects which views and fields are returned, mirroring the UI; every query runs as `lt_app` under RLS for that tenant | **No authentication yet.** Anyone who can open the deployment can read the synthetic data as any demo role, exactly as the browser-only demo allowed. SSO and server-side sessions are required before any real data |
 | | Database exposed via an auto-generated API (Neon Data API) | All objects live in schema `lt`; `USAGE` is revoked from PUBLIC; the self-test confirms that no `anonymous`/`authenticated` role can reach the schema | Turn the Data API off for this project if it is not needed |
 | | Secrets leaked | Secrets live only in Vercel environment variables (mark them sensitive); health and status endpoints return presence flags only; the token cache is in memory only | No managed KMS; one master key derives the others |
 | **Denial of service** | Webhook flood | Body-size caps (64 KB webhook, 512 KB ingest), strict JSON with depth limit, rate limits (per instance, key and IP) in Postgres, quick 202 acknowledgement, `503 + Retry-After` so Encompass retries | Rate limits share the database; at scale move them to an edge or Redis limiter |
@@ -63,13 +77,16 @@ Encompass ──signed webhook──▶ /api/encompass/webhook ──▶ receipt
 ## 3. Controls in detail
 
 ### Database (Neon Postgres)
-- **Tenant isolation:** every tenant table has `tenant_id`, RLS enabled and forced, and policy `tenant_id = lt.current_tenant()`. The server sets the tenant per transaction with `set_config('lt.tenant_id', $1, true)` from a server-side credential. With no tenant set, nothing is visible and appends fail.
+- **Tenant isolation:** every tenant table (including the eleven `lt.ds_*` dataset tables) has `tenant_id`, RLS enabled and forced, and policy `tenant_id = lt.current_tenant()`. The server sets the tenant per transaction with `set_config('lt.tenant_id', $1, true)` from a server-side credential. With no tenant set, nothing is visible and appends fail.
 - **Least-privilege roles:**
   - `lt_ingest`: `EXECUTE lt.append_event`, queue tables, receipts, audit inserts.
-  - `lt_app`: read access, checkpoints, holds, purge and verification functions.
-  - `lt_fairlending` (no login): monitoring data only.
+  - `lt_app`: read access, checkpoints, holds, purge and verification functions; `SELECT` (only) on the dataset tables except `lt.ds_monitoring`.
+  - `lt_fairlending`: monitoring data only (`lt.monitoring_data`, `lt.ds_monitoring`). It now logs in, so the dataset API can read monitoring data without giving `lt_app` access; the migration runner and the self-test check that it has no elevated attributes.
+  - `lt_ingest` has no access to the dataset tables.
   - Role passwords are derived from `LT_MASTER_KEY` with HKDF and set by the migration runner. They are never printed.
   - Neon permits creating roles with SQL. The owner gets `SET` (not `INHERIT`) on these roles, for the self-test only.
+- **Dataset seeding:** `scripts/seed.mjs` runs at build time as the owner, under an advisory lock, one transaction per tenant with `lt.tenant_id` set. Every insert takes its tenant from `lt.require_tenant()`; every delete is filtered by it explicitly (the owner may bypass RLS, so the filter does not rely on it). A tenant is reseeded only when the stored generator version or SHA-256 content digest differs. The self-test recomputes the digest from the deterministic generator and compares.
+- **Dataset reads:** `/api/data` is GET-only, rate limited per IP, parameterized throughout, and caches each tenant's built state per warm function instance, keyed by the seed digest. Full event records are fetched per request; integrity verification recomputes every stored hash and chain link.
 - **Append-only ledger:** `lt.ledger_events` has no write grants. Triggers reject UPDATE, DELETE and TRUNCATE. `lt.append_event` takes a per-tenant advisory lock, links each event to the previous hash and hashes a JSON array of the chained fields (`sha256`). Corrections are new events: the connector derives event ids from the facts, so a changed decision appends a new event instead of overwriting.
 - **Verification:** `lt.verify_chain()` reports the first sequence gap, broken link or content mismatch. The worker writes MAC-signed checkpoints, and the status endpoint checks both the MAC and that the chain still reproduces the checkpointed hash.
 - **Retention:**
@@ -111,7 +128,7 @@ Encompass ──signed webhook──▶ /api/encompass/webhook ──▶ receipt
 
 ### Build pipeline and supply chain
 Branch protection and Dependabot alerts are repository settings the owner turns on (see the README).
-- **CI on every pull request and push to `main`** (`.github/workflows/ci.yml`): `npm ci` from the committed lockfile, the 51 tests, a strict typecheck, a production build, and `npm audit --audit-level=high`, which fails the run on any high or critical advisory.
+- **CI on every pull request and push to `main`** (`.github/workflows/ci.yml`): `npm ci` from the committed lockfile, the 58 tests, a strict typecheck, a production build, and `npm audit --audit-level=high`, which fails the run on any high or critical advisory.
 - **Code scanning:** CodeQL with the `security-extended` queries for JavaScript/TypeScript and for the workflow files themselves, on pull requests, on `main` and weekly.
 - **Secret scanning:** GitHub secret scanning and push protection are enabled on the repository, and a gitleaks job checks every pull request's history for credential-looking strings.
 - **Dependabot:** weekly grouped update pull requests for npm packages and for the GitHub Actions used here (`.github/dependabot.yml`). Dependabot alerts and security updates are repository settings the owner turns on (see the README).
@@ -122,6 +139,7 @@ Branch protection and Dependabot alerts are repository settings the owner turns 
 `LT_DEMO_MODE=on` is honoured only while `LT_ENCOMPASS_MODE=mock`. It allows:
 - validate-only ingestion (nothing stored), so the app's demo buttons work without embedding a key;
 - a read-only status feed for the synthetic demo tenant;
+- the read-only dataset API `/api/data` for the two synthetic demo tenants;
 - `POST /api/encompass/mock-send`, which signs synthetic notifications with the mock key and sends them through the real verification path.
 
 ---
@@ -134,6 +152,7 @@ Branch protection and Dependabot alerts are repository settings the owner turns 
 | Signature verification, validation, SSRF allowlist, OAuth client logic, queue, backoff, dead-letter, reconciliation logic | Encompass credentials and signing keys (the mock key is derived from the master key) |
 | Field encryption, pseudonymization, redaction | All loan data (synthetic, deterministic) |
 | Preview self-test against the real database | Encompass field ids (placeholders until an institution confirms them) |
+| The synthetic dataset stored in Postgres, read through `/api/data`; analytics and reconstruction computed on the server | User actions in the demo (reviews, findings, incidents, imports) are still journaled in the browser (`localStorage`) and replayed over the database records; server-computed figures do not include them yet |
 
 ---
 
@@ -154,7 +173,8 @@ Branch protection and Dependabot alerts are repository settings the owner turns 
 | Keys | Managed KMS with envelope encryption, separate keys per purpose and tenant, documented rotation (the field-key id rotation path exists) |
 | Runtime credentials | Remove owner credentials from the runtime; run migrations from CI with a separate secret |
 | Pipeline | Signed commits and required reviews on `main`; deploy to production only from a protected branch; SBOM and build provenance |
-| People | SAML/OIDC SSO with phishing-resistant MFA; server-side authorization for every UI read |
+| People | SAML/OIDC SSO with phishing-resistant MFA; server-side authorization for every UI read (the dataset API currently trusts the demo role header) |
+| Actions | Move the browser action journal to server-side, authorized writes (planned next) |
 | Ingestion | mTLS or IP allowlisting for partners; a managed queue; an edge rate limiter |
 | Evidence | WORM storage for evidence packages and checkpoints; external anchoring of chain heads |
 | Monitoring | SIEM export, alerting on verification failures and dead letters, on-call |

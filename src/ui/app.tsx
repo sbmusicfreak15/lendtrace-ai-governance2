@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppProvider, useApp, useRoute, RANGES, navigate, hrefOf, getStore, hasStore, type RangeKey } from "./ctx";
+import { AppProvider, useApp, useRoute, RANGES, navigate, hrefOf, type RangeKey, type TenantEntry } from "./ctx";
+import { RequireFull } from "./view";
 import { Icon, Logo, cx, Badge, Restricted, Btn, Select } from "./components";
 import { INSTITUTIONS, ROLES, EMPLOYEES, roleLabel, empById } from "../data/reference";
 import { Landing } from "./pages/landing";
@@ -108,7 +109,7 @@ function GlobalSearch() {
     <div className="search pop-wrap">
       <Icon name="search" size={16} />
       <input ref={ref} value={q} onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 180)} placeholder="Search applications, complaints, AI systems, events…  ( / )" aria-label="Global search" onKeyDown={(e) => { if (e.key === "Enter" && res[0]) { location.hash = res[0].href.slice(1); setQ(""); setOpen(false); } }} />
-      {open && q.trim().length >= 2 && <div className="pop search-pop">{res.length ? res.map((r) => <a key={r.kind + r.id} href={r.href} className="sr-i" onMouseDown={(e) => e.preventDefault()} onClick={() => { setQ(""); setOpen(false); }}><Badge tone="slate">{r.kind}</Badge><span className="mono">{r.id}</span><span className="muted sm ell">{r.label}</span></a>) : <div className="pad muted sm">No results for “{q}”. Try an application ID like LN-DEMO-1001.</div>}</div>}
+      {open && q.trim().length >= 2 && <div className="pop search-pop">{!s.full && <div className="pad muted xs">Still loading records from the database — application and ledger results appear when loading finishes.</div>}{res.length ? res.map((r) => <a key={r.kind + r.id} href={r.href} className="sr-i" onMouseDown={(e) => e.preventDefault()} onClick={() => { setQ(""); setOpen(false); }}><Badge tone="slate">{r.kind}</Badge><span className="mono">{r.id}</span><span className="muted sm ell">{r.label}</span></a>) : <div className="pad muted sm">No results for “{q}”. Try an application ID like LN-DEMO-1001.</div>}</div>}
     </div>
   );
 }
@@ -120,21 +121,21 @@ function Routes({ path }: { path: string }) {
   const seg = path.split("/").filter(Boolean); // ["app", ...]
   const page = seg[1] ?? ""; const id = seg[2];
   switch (page) {
-    case "": return app.role === "external_examiner" ? <ReportsPage /> : <Overview />;
+    case "": return app.role === "external_examiner" ? <RequireFull><ReportsPage /></RequireFull> : <Overview />;
     case "loans": return id ? <LoanDetail id={decodeURIComponent(id)} /> : <LoansPage />;
     case "ledger": return <LedgerPage />;
     case "oversight": return <OversightPage />;
     case "fairness": return <FairnessPage />;
     case "adverse-action": return <AdversePage />;
-    case "inventory": return <InventoryPage />;
-    case "policies": return <PoliciesPage />;
-    case "vendors": return <VendorsPage />;
+    case "inventory": return <RequireFull><InventoryPage /></RequireFull>;
+    case "policies": return <RequireFull><PoliciesPage /></RequireFull>;
+    case "vendors": return <RequireFull><VendorsPage /></RequireFull>;
     case "model-risk": return <ModelRiskPage />;
-    case "complaints": return id ? <ComplaintDetail id={decodeURIComponent(id)} /> : <ComplaintsPage />;
-    case "incidents": return <IncidentsPage />;
-    case "reports": return <ReportsPage />;
-    case "integrations": return <IntegrationsPage />;
-    case "admin": return <AdminPage />;
+    case "complaints": return <RequireFull>{id ? <ComplaintDetail id={decodeURIComponent(id)} /> : <ComplaintsPage />}</RequireFull>;
+    case "incidents": return <RequireFull><IncidentsPage /></RequireFull>;
+    case "reports": return <RequireFull><ReportsPage /></RequireFull>;
+    case "integrations": return <RequireFull><IntegrationsPage /></RequireFull>;
+    case "admin": return <RequireFull><AdminPage /></RequireFull>;
     default: return <div className="page"><h1>Page not found</h1><p><a href="#/app">Return to Overview</a></p></div>;
   }
 }
@@ -145,19 +146,13 @@ function AppInner() {
   return <Shell path={route.path}><Routes path={route.path} /></Shell>;
 }
 
-function Loading({ onReady }: { onReady: () => void }) {
-  const inst = (() => { try { return JSON.parse(localStorage.getItem("lendtrace.inst") || '"crfcu"'); } catch { return "crfcu"; } })();
-  useEffect(() => { const t = setTimeout(() => { try { getStore(inst); } catch (e) { console.error(e); } onReady(); }, 30); return () => clearTimeout(t); }, [inst, onReady]);
-  return <div className="loading"><Logo size={44} /><strong>Building the synthetic evidence ledger…</strong><span className="muted sm">Generating 5,000 applications and ~31,000 hash-chained events from a fixed seed.</span><div className="loading-bar"><div /></div></div>;
+function Loading({ t, retry }: { t: TenantEntry; retry: () => void }) {
+  return <div className="loading"><Logo size={44} /><strong>{t.status === "error" ? "Could not load the synthetic dataset" : "Loading the synthetic dataset from the database…"}</strong>
+    {t.status === "error" ? <><span className="muted sm">{t.error}</span><Btn kind="primary" onClick={retry}>Retry</Btn></> : <><span className="muted sm">Applications, decisions and AI activity are stored in Postgres and read through the LendTrace API.</span><div className="loading-bar"><div /></div></>}</div>;
 }
 
 export function App() {
   const route = useRoute();
-  const needsStore = route.path.startsWith("/app");
-  const inst = (() => { try { return JSON.parse(localStorage.getItem("lendtrace.inst") || '"crfcu"'); } catch { return "crfcu"; } })();
-  const [ready, setReady] = useState(hasStore(inst));
-  if (!needsStore) return <Landing />;
-  if (!ready) return <Loading onReady={() => setReady(true)} />;
-  return <AppProvider><AppInner /></AppProvider>;
+  if (!route.path.startsWith("/app")) return <Landing />;
+  return <AppProvider loading={(t, retry) => <Loading t={t} retry={retry} />}><AppInner /></AppProvider>;
 }
-export { hasStore };

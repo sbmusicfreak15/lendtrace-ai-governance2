@@ -3,8 +3,9 @@
 // append-only journal (persisted in this browser's localStorage) and replayed on load. Each applied action
 // produces hash-chained ledger events. Historical events are never updated in place; corrections append.
 
-import { canonical, sha256, DEMO_NOW, DAY, pad } from "../lib/core";
-import { generate, policyVersionFor, evaluatePolicy } from "./generate";
+import { DEMO_NOW, DAY, pad } from "../lib/core";
+import { policyVersionFor, evaluatePolicy } from "./generate";
+import { buildBase, eventHash, DEFAULT_THRESHOLDS, type BaseDataset } from "./base";
 import { AI_SYSTEMS, VENDORS, POLICY_VERSIONS_SEED, INTEGRATIONS_SEED, EMPLOYEES, empById, REASON_CODES, productDept } from "./reference";
 import { can, type Perm } from "./permissions";
 import type {
@@ -15,7 +16,7 @@ import type {
 export interface JournalAction { id: string; at: number; user: string; role: RoleId; type: string; payload: any }
 
 export interface State {
-  inst: string; version: number;
+  inst: string; version: number; full: boolean;
   loans: Loan[]; loanById: Map<string, Loan>;
   overrides: Override[]; notices: AANotice[]; events: AIEvent[]; eventsByLoan: Map<string, AIEvent[]>; eventById: Map<string, AIEvent>;
   alerts: Alert[]; complaints: Complaint[]; incidents: Incident[]; examPackages: ExamPackage[]; importBatches: ImportBatch[]; activity: ActivityLog[];
@@ -26,66 +27,67 @@ export interface State {
 
 export interface VerificationResult { at: number; by: string; checked: number; failures: { id: string; seq: number; kind: "content_mismatch" | "broken_link"; loanId?: string }[]; ms: number; headHash: string }
 
-export const DEFAULT_THRESHOLDS: Thresholds = { airReview: 0.8, ppReview: 0.05, minSample: 30, pValue: 0.05, overrideRateMultiple: 2.5, psiAlert: 0.2, approvalShiftPp: 0.05, overrideRateAlert: 0.15, aaNoticeDays: 30 };
+export { DEFAULT_THRESHOLDS };
 
-const LOAN_COUNTS: Record<string, number> = { crfcu: 5000, hcb: 900 };
 const storageKey = (inst: string) => `lendtrace.journal.v1.${inst}`;
-const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 
-function hashOf(e: Omit<AIEvent, "hash">) {
-  const { hash: _h, ...rest } = e as AIEvent;
-  return sha256(e.prevHash + "|" + canonical(rest));
-}
+function hashOf(e: Omit<AIEvent, "hash">) { return eventHash(e); }
 
 export class ActionError extends Error {}
+
+/** Builds the in-memory state from a base dataset. The base must be a private copy: actions mutate it. */
+export function stateFromBase(b: BaseDataset, full = true): State {
+  const events = b.events;
+  const byLoan = new Map<string, AIEvent[]>();
+  for (const e of events) if (e.loanId) { let a = byLoan.get(e.loanId); if (!a) byLoan.set(e.loanId, (a = [])); a.push(e); }
+  return {
+    inst: b.inst, version: 0, full, loans: b.loans, loanById: new Map(b.loans.map((l) => [l.id, l])),
+    overrides: b.overrides, notices: b.notices, events, eventsByLoan: byLoan, eventById: new Map(events.map((e) => [e.id, e])),
+    alerts: b.alerts, complaints: b.complaints, incidents: b.incidents, examPackages: b.examPackages, importBatches: b.importBatches, activity: b.activity,
+    aiSystems: b.aiSystems, vendors: b.vendors, policyVersions: b.policyVersions, integrations: b.integrations, aaReviews: [],
+    thresholds: { ...DEFAULT_THRESHOLDS, ...b.thresholds }, journal: [], dedupe: new Set(events.map((e) => `src:${e.sourceSystem}|${e.sourceRecordId}|${e.type}`)),
+    buildMs: 0, tamperedIds: b.tamperedIds,
+  };
+}
+
+export interface StoreOptions {
+  persist?: boolean; journal?: JournalAction[];
+  /** Supplies a fresh copy of the base dataset. Defaults to generating it locally (tests). The browser passes data loaded from Postgres. */
+  base?: () => BaseDataset;
+  /** True while only the small collections are loaded; the journal is replayed once the full dataset arrives. */
+  partial?: boolean;
+}
 
 export class Store {
   s!: State;
   private listeners = new Set<() => void>();
   private persist: boolean;
-  constructor(public inst: string, opts: { persist?: boolean; journal?: JournalAction[] } = {}) {
+  private baseFactory: () => BaseDataset;
+  private partial: boolean;
+  constructor(public inst: string, opts: StoreOptions = {}) {
     this.persist = opts.persist ?? true;
+    this.baseFactory = opts.base ?? (() => buildBase(inst));
+    this.partial = opts.partial ?? false;
     this.build(opts.journal);
   }
 
   // ---------- build ----------
   build(journalOverride?: JournalAction[]) {
     const t0 = Date.now();
-    const ds = generate(this.inst, LOAN_COUNTS[this.inst] ?? 1000);
-    const raw = (ds.events as any[]).slice().sort((a, b) => a.ingestedAt - b.ingestedAt || a.at - b.at);
-    const events: AIEvent[] = []; const keyToId = new Map<string, string>();
-    let prev = "0".repeat(64);
-    raw.forEach((r, i) => {
-      const { _key, ...rest } = r;
-      const seq = i + 1;
-      const e = { ...rest, inst: this.inst, id: "EV-" + pad(seq, 7), seq, prevHash: prev } as AIEvent;
-      e.hash = hashOf(e); prev = e.hash; events.push(e); keyToId.set(_key, e.id);
-    });
-    // related links (loan-level chain of custody)
-    const byLoan = new Map<string, AIEvent[]>();
-    for (const e of events) if (e.loanId) { let a = byLoan.get(e.loanId); if (!a) byLoan.set(e.loanId, (a = [])); a.push(e); }
-    // NOTE: related references are part of hashed content, so they are computed before hashing in production;
-    // here they are derived views (not stored on the record) to keep the seeded hashes stable.
-    const tamperedIds: string[] = [];
-    for (const t of ds.tamper) {
-      const id = keyToId.get(t.key); if (!id) continue;
-      const e = events[+id.slice(3) - 1]; (e as any)[t.field] = t.value; tamperedIds.push(id);
-    }
-    this.s = {
-      inst: this.inst, version: 0, loans: ds.loans, loanById: new Map(ds.loans.map((l) => [l.id, l])),
-      overrides: ds.overrides, notices: ds.notices, events, eventsByLoan: byLoan, eventById: new Map(events.map((e) => [e.id, e])),
-      alerts: ds.alerts, complaints: ds.complaints, incidents: ds.incidents, examPackages: ds.examPackages, importBatches: ds.importBatches, activity: ds.activity,
-      aiSystems: clone(AI_SYSTEMS), vendors: clone(VENDORS), policyVersions: clone(POLICY_VERSIONS_SEED), integrations: clone(INTEGRATIONS_SEED), aaReviews: [],
-      thresholds: { ...DEFAULT_THRESHOLDS }, journal: [], dedupe: new Set(events.map((e) => `src:${e.sourceSystem}|${e.sourceRecordId}|${e.type}`)),
-      buildMs: 0, tamperedIds,
-    };
-    if (this.inst === "hcb") this.s.aiSystems = this.s.aiSystems.filter((a) => ["AIS-001", "AIS-002", "AIS-003", "AIS-004", "AIS-005", "AIS-007", "AIS-010", "AIS-012"].includes(a.id));
-    this.refreshIntegrations();
-    const journal = journalOverride ?? this.load();
-    for (const a of journal) {
-      try { this.apply(a); this.s.journal.push(a); } catch (err) { console.warn("Skipped journal action", a.type, err); }
+    this.s = stateFromBase(this.baseFactory(), !this.partial);
+    if (!this.partial) {
+      this.refreshIntegrations();
+      const journal = journalOverride ?? this.load();
+      for (const a of journal) {
+        try { this.apply(a); this.s.journal.push(a); } catch (err) { console.warn("Skipped journal action", a.type, err); }
+      }
     }
     this.s.buildMs = Date.now() - t0;
+  }
+
+  /** Swaps in the full dataset (loaded from the server) and replays this browser's journal on top. */
+  loadFull(base: () => BaseDataset) {
+    this.baseFactory = base; this.partial = false; this.build(); this.emit();
   }
 
   private load(): JournalAction[] {
@@ -97,6 +99,8 @@ export class Store {
     try { globalThis.localStorage?.setItem(storageKey(this.inst), JSON.stringify(this.s.journal)); } catch (e) { console.warn("Could not persist journal", e); }
   }
   subscribe(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
+  /** Re-renders subscribers after data was attached outside an action (e.g. monitoring data loaded for a new role). */
+  notify() { this.emit(); }
   private emit() { this.s = { ...this.s, version: this.s.version + 1 }; this.listeners.forEach((f) => f()); }
 
   reset() {
