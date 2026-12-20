@@ -67,8 +67,9 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 
 ### Fully functional vs. simulated
 
-- **Fully functional (in-browser, tested):** all analytics, workflows, permissions in the action layer, hash chain & verification, PDF/CSV generation, imports, simulator, persistence via action journal.
-- **Functional server-side (stateless):** `/api/health`, `/api/schema`, `/api/ingest` (schema validation, role enforcement, hashing; no persistence).
+- **Server-side, from Postgres:** the synthetic dataset (applications, decisions, AI events, alerts, complaints, incidents, reference data) is seeded into Postgres and read through `/api/data`. The read-only pages (Overview, Loan Decision Explorer and application detail, AI Activity Ledger, Human Oversight, Fair Lending, Adverse Action, Model Risk) are computed on the server with the same analytics and reconstruction code.
+- **In the browser, over database records:** workflows and actions (reviews, corrections, findings, incidents, policy and vendor changes, imports, simulator), PDF/CSV generation, permissions in the action layer. Actions are journaled in the browser and replayed over the records loaded from Postgres; server-computed pages do not include them yet.
+- **Functional server-side (stateless):** `/api/health`, `/api/schema`, `/api/ingest` (schema validation, role enforcement, hashing).
 - **Simulated:** all external integrations and complaint sources; repayment outcomes; vendor documents; DLP feed.
 - **Planned:** real authentication/SSO, multi-user database, WORM storage and external hash anchoring, production connectors.
 
@@ -82,7 +83,7 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 - Domain layer is framework-free TypeScript, shared between the browser, Node tests and (schema) the API
 - Server security code uses only `node:crypto` (HMAC, HKDF, AES-256-GCM); no hand-rolled cryptography
 
-> The browser app still keeps its synthetic dataset in the browser. The new server layer (Postgres, Encompass connector) is described in [docs/SECURITY.md](docs/SECURITY.md) and [docs/ENCOMPASS.md](docs/ENCOMPASS.md).
+> The synthetic dataset lives in Postgres and is read through `/api/data`; the browser keeps only its action journal. The server layer (dataset API, Encompass connector) is described in [docs/SECURITY.md](docs/SECURITY.md) and [docs/ENCOMPASS.md](docs/ENCOMPASS.md).
 
 ## Architecture overview
 
@@ -98,7 +99,8 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 ```
 
 - `src/lib/core.ts` — seeded PRNG, synchronous SHA-256, canonical JSON, formatting, CSV.
-- `src/data/generate.ts` — deterministic synthetic dataset and scenarios.
+- `src/data/generate.ts` — deterministic synthetic dataset and scenarios; `src/data/base.ts` builds the seeded base (hash chain, deliberately altered demo records, split into application/decision/monitoring records).
+- `src/data/views.ts` — server-side page views and their access rules (bundled for the server by `scripts/build-server.mjs`).
 - `src/data/store.ts` — state, **append-only action journal**, hash chain, verification, every mutation (`dispatch`) with permission checks.
 - `src/data/analytics.ts` — dashboard, coverage, fairness statistics, comparables, overrides, adverse action, model risk, readiness.
 - `src/data/reconstruct.ts` — decision reconstruction and evidence-grounded drafting.
@@ -106,13 +108,18 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 - `src/data/permissions.ts` — role → permission matrix and route guards.
 - `shared/eventSchema.js` — ingestion schema used by the importer **and** the API.
 - `api/*.js` — Vercel functions: authenticated ingest, Encompass webhook and mock sender, worker, reconciliation, connector status / kill switch, health, preview self-test.
-- `db/migrations/` + `scripts/migrate.mjs` — Postgres schema applied at build time (checksummed).
+- `db/migrations/` + `scripts/migrate.mjs` — Postgres schema applied at build time (checksummed). `002_dataset.sql` adds the tenant-scoped dataset tables; `scripts/seed.mjs` seeds them.
+- `api/data.js` + `server/dataset.js` — read-only dataset API (runs as `lt_app`; monitoring data only through `lt_fairlending`).
 - `server/` — keys and encryption, database roles, auth, logging, and `server/encompass/` (signature verification, SSRF-allowlisted client, mock API, mapping, queue).
 - `src/ui/**` — React UI (Integrations → *Encompass connector (server)* shows the live server ledger).
 
-**Persistence model (prototype):** base data is regenerated from a fixed seed on load; every user action is appended to a journal in the browser's `localStorage` and replayed on load (and hash-chained into the ledger). This persists across sessions **in one browser**; it is not a shared or secure multi-user database, and the UI says so.
+**Persistence model (prototype):** the base dataset is generated from a fixed seed **at build time** and stored in Postgres (`lt.ds_*` tables, one row set per tenant, RLS forced). The browser loads it through `/api/data`: the small collections first, so the app renders at once, then applications, decisions and the AI events in pages. Every user action is appended to a journal in the browser's `localStorage` and replayed over the database records (and hash-chained into the ledger). Actions persist **in one browser** until they move to the server; pages computed on the server say when this browser has actions they do not include.
+
+**Dataset build:** `npm run build` runs `build-server` (bundles the domain code for Node), `migrate` (schema), `seed` (reseeds a tenant only when the generator version or content digest changed) and the UI build. Without `DATABASE_URL` the migrate and seed steps are skipped.
 
 ## Data model
+
+Stored in Postgres as `lt.ds_applications` (application facts), `lt.ds_decisions` (AI recommendation, policy evaluation, human review, final decision), `lt.ds_monitoring` (restricted), `lt.ds_overrides`, `lt.ds_notices`, `lt.ds_ai_events` (with the demo hash chain), `lt.ds_alerts`, `lt.ds_complaints`, `lt.ds_incidents` and `lt.ds_reference` (AI systems, vendors, policy versions, integrations, thresholds and other reference data), each with a JSON copy of the full record.
 
 Institution · User/Employee · Role/Permission · Vendor (+ documents) · AISystem · ModelVersion · Policy · PolicyVersion (rules) · LoanApplication (+ restricted MonitoringInfo) · LoanDecision (AI recommendation, policy checks, human review, override, exception, final) · AIEvent (ledger: hash, prevHash, provenance, coverage, related, corrects) · Override · AdverseActionNotice · AAReview · Alert/Finding · Complaint (stages, findings, corrective actions, notes, draft response, legal hold) · Incident (remediation, verification, history) · IntegrationSource · ImportBatch · ExamPackage · ActivityLog · JournalAction · Thresholds. See `src/data/types.ts`.
 
@@ -132,7 +139,7 @@ Requires Node 20+.
 
 ## Environment variables
 
-None are required to run the browser app locally. The server layer on Vercel uses:
+The app now reads its data from Postgres, so a local run needs `DATABASE_URL` (and `LT_MASTER_KEY`, `LT_DEMO_MODE=on`). On Vercel, no new variable is needed for the dataset. The server layer uses:
 
 | Variable | Purpose |
 |---|---|
@@ -140,7 +147,7 @@ None are required to run the browser app locally. The server layer on Vercel use
 | `LT_MASTER_KEY` (secret) | Root key; HKDF derives field-encryption, pseudonym, checkpoint and database-role keys |
 | `LT_ENCOMPASS_MODE` | `mock` (default) or `live` |
 | `LT_ENCOMPASS_ENABLED` | Deployment-level connector switch |
-| `LT_DEMO_MODE` | `on` enables demo conveniences (mock mode only) |
+| `LT_DEMO_MODE` | `on` enables demo conveniences (mock mode only), including the read-only dataset API `/api/data` |
 | `LT_SELFTEST_ENABLED` | `true` enables `/api/selftest` on preview deployments only |
 | `CRON_SECRET` (secret) | Lets Vercel Cron call the worker and reconciliation |
 
@@ -148,7 +155,7 @@ Live-mode Encompass variables are listed in [docs/ENCOMPASS.md](docs/ENCOMPASS.m
 
 ## Demo dataset
 
-- Seed `LT-2026-<tenant>`; regenerated identically on every load (deterministic).
+- Seed `LT-2026-<tenant>`; generated identically every time (deterministic) and stored in Postgres at build time.
 - **Cascade Ridge FCU (synthetic):** 5,018 applications (Dec 2024 – Nov 2026), ~31,000 events, 15 AI systems, 11 model versions, 10 vendors, 25 employees, 5 branches, 5 products, 15 policy versions, ~970 overrides, 24 complaints, 29 alerts, 13 incidents, 10 applications awaiting review.
 - **Harborline Community Bank (synthetic):** smaller second tenant to demonstrate isolation.
 - **Monitoring data** is synthetic and abstractly labeled (Cohort A/B/C, age band, sex), assigned independently of credit characteristics within each branch. It is never an input to the simulated models or decision logic. Disparities arise only from documented process scenarios — never from assuming any group is less creditworthy.
@@ -177,12 +184,12 @@ With a tenant API key, accepted events are appended to that tenant's hash-chaine
 ## Testing
 
 ```bash
-npm test          # 21 domain acceptance tests + 30 server security tests (Node, no database needed)
+npm test          # 21 domain acceptance tests + 37 server tests (Node, no database needed)
 npm run typecheck # strict type-check of the domain layer
 ```
-The server tests cover webhook signatures (valid, tampered, wrong key, rotation), replay and stale events, unknown instances, kill switches, rate-limit responses, body limits, strict JSON, the SSRF allowlist, client timeouts and retry classification, field minimization, pseudonymization, AES-256-GCM, log redaction, API keys, mapping (including evidence gaps) and the retry/dead-letter logic.
+The server tests cover webhook signatures (valid, tampered, wrong key, rotation), replay and stale events, unknown instances, kill switches, rate-limit responses, body limits, strict JSON, the SSRF allowlist, client timeouts and retry classification, field minimization, pseudonymization, AES-256-GCM, log redaction, API keys, mapping (including evidence gaps), the retry/dead-letter logic, and the dataset API's access rules (demo mode, tenant allowlist, demo-role page restrictions, monitoring data only where allowed) and seed plan (tenant-scoped inserts and deletes, lossless record split, deterministic digest).
 
-Database behaviour is tested against a real Postgres branch by `GET /api/selftest` on a preview deployment (enabled only there). It checks role attributes and TLS, schema exposure, cross-tenant reads and writes under RLS, behaviour with no tenant, the append-only ledger (privileges and triggers), the chain verifier catching an edited row, checkpoint MACs, idempotency, monitoring-data restriction, retention with legal holds, API keys, the rate limiter, the kill switch, retry and dead-letter, the SSRF allowlist, and an end-to-end signed webhook through to ledger events visible to the app.
+Database behaviour is tested against a real Postgres branch by `GET /api/selftest` on a preview deployment (enabled only there). It checks role attributes and TLS, schema exposure, cross-tenant reads and writes under RLS, behaviour with no tenant, the append-only ledger (privileges and triggers), the chain verifier catching an edited row, checkpoint MACs, idempotency, monitoring-data restriction, retention with legal holds, API keys, the rate limiter, the kill switch, retry and dead-letter, the SSRF allowlist, and an end-to-end signed webhook through to ledger events visible to the app. For the dataset it checks forced RLS on every `lt.ds_*` table, that a tenant cannot read another tenant's rows (every table, joins and no-tenant included), that runtime roles cannot write and `lt_ingest` cannot read, that monitoring data is readable only by `lt_fairlending` within its tenant, that the stored digest matches the deterministic generator, and that the API path loads both tenants and its verification finds only the deliberately altered demo records.
 The suite covers dataset scale/determinism, SHA-256 vectors, metric recomputation, required override justification, append-only corrections, tamper detection, policy-version association, fairness statistics and scenarios, comparables, adverse action review, complaint lifecycle guards, PDFs, incidents, simulator propagation, import validation/dedupe, permissions, missing evidence, journal replay, synthetic-data checks and tenant isolation. Browser end-to-end checks (19 workflows across roles, desktop and 390-px mobile) were run with Playwright during development; see the acceptance results in the project summary.
 
 ### Continuous integration
@@ -224,8 +231,8 @@ Regulatory references used for illustrative rules (confirm applicability with qu
 
 ## Known limitations
 
-- The browser app's dataset and user actions still persist per browser (localStorage journal). The server ledger in Postgres holds connector and API events only; the two are not yet unified.
-- No user sign-in: the UI's permission checks run client-side, and server APIs authenticate machines with API keys.
+- User actions in the demo still persist per browser (localStorage journal) over the database records; server-computed pages do not include them until actions move to the server. The demo ledger (`lt.ds_ai_events`, hashed by the application) and the connector's ledger (`lt.ledger_events`, hashed in the database) are separate.
+- No user sign-in: the dataset API trusts the demo role chosen in the UI (demo mode only), the UI's action checks run client-side, and machine APIs authenticate with API keys.
 - Hash chains are tamper-evident, not immutable storage (no WORM or external anchoring yet).
 - The Encompass connector has only been exercised against the mock API, and its field map is a placeholder until an institution confirms its fields.
 - Statistics are descriptive/stratified with normal-approximation tests and no multiple-comparison adjustment; not regression-based disparate-impact analysis.
@@ -235,7 +242,7 @@ Regulatory references used for illustrative rules (confirm applicability with qu
 
 ## Roadmap
 
-1. Move the browser app's data onto the Postgres layer, with server-side RBAC/ABAC and SSO. Tenant isolation is done for server data.
+1. Move the browser app's actions onto the Postgres layer (the dataset and read-only pages are done), with server-side RBAC/ABAC and SSO.
 2. Pilot the Encompass connector against a real instance. Add AUS and AI-vendor connectors (the signed-ingestion and reconciliation patterns exist).
 3. WORM storage, external hash anchoring, retention/deletion workflows.
 4. Regression-based fair lending analysis, BISG-free proxy policy review with counsel, pricing models.

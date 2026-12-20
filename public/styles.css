@@ -395,3 +395,6 @@ ul.plain { margin: 0; padding-left: 16px; }
   .filters > * { flex: 1 1 140px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* server views: inline loading state */
+.view-loading{display:flex;flex-direction:column;gap:8px;padding:24px 0;max-width:420px}

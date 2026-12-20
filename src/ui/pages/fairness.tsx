@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { useView } from "../api";
+import { ViewStatus, LocalActionsNote } from "../view";
 import { useApp, useRoute, navigate } from "../ctx";
 import { PageHeader, Card, Btn, Select, Badge, Callout, Tabs, LineChart, BarChart, Table, Mono, Help, Modal, PALETTE } from "../components";
 import { ClassBadge, LoanLink, OutcomeBadge } from "../domain";
@@ -29,18 +31,18 @@ export function FairnessPage() {
   const [tab, setTab] = useState(query.tab ?? "analysis");
   const [pair, setPair] = useState<{ a: Loan; b: Loan } | null>(null);
   const [inc, setInc] = useState(false);
-  const loans = useMemo(() => filterLoans(s.loans, { product: query.product, branch: query.branch, from, to }), [s, query.product, query.branch, from, to]);
-  const th = s.thresholds;
-  const ai = useMemo(() => fairness(s, { loans, attr, metric, stage: "ai", control, ref, th }), [s, loans, attr, metric, control, ref, th]);
-  const fin = useMemo(() => fairness(s, { loans, attr, metric, stage: "final", control, ref, th }), [s, loans, attr, metric, control, ref, th]);
-  const primary = stage === "ai" ? ai : fin;
-  const trend = useMemo(() => fairnessTrend(s, loans, attr, metric, stage === "ai" ? "ai" : "final"), [s, loans, attr, metric, stage]);
-  const pairs = useMemo(() => (tab === "pairs" && prot ? divergentPairs(s, loans, 40) : []), [tab, s, loans, prot]);
+  const v = useView<any>(app.inst, app.role, "fairness", { product: query.product, branch: query.branch, from: query.from, to: query.to, attr, metric, stage, control, ref, tab: tab === "pairs" ? "pairs" : undefined });
+  const fv = v.data;
+  const th = fv?.thresholds ?? s.thresholds;
+  const ai: ReturnType<typeof fairness> | undefined = fv?.ai, fin: ReturnType<typeof fairness> | undefined = fv?.fin;
+  const primary = (stage === "ai" ? ai : fin)!;
+  const trend: Record<string, any>[] = fv?.trend ?? [];
+  const pairs: { a: Loan; b: Loan }[] = fv?.pairs ?? [];
   const md = METRICS.find((m) => m.id === metric)!;
   const fmtV = (v: number) => (md.kind === "rate" ? fmtPct(v) : isFinite(v) ? v.toFixed(2) : "—");
   const stageApplicable = ["approval", "denial"].includes(metric);
   const alerts = s.alerts.filter((a) => a.category === "fair_lending");
-  const reasons = useMemo(() => reasonDistribution(loans, attr), [loans, attr]);
+  const reasons: { code: string; text: string; shares: Record<string, number> }[] = fv?.reasons ?? [];
   return (
     <div className="page">
       <PageHeader title="Fair Lending Intelligence" sub="Cohort comparisons for AI-assisted and human decisions with denominators, ratios, significance, small-sample warnings and controlled comparisons. Findings are review signals for qualified personnel." actions={app.can("manage_incidents") ? <Btn onClick={() => setInc(true)}>Escalate as incident</Btn> : undefined} />
@@ -60,6 +62,9 @@ export function FairnessPage() {
         <Select ariaLabel="Control for" value={control} onChange={(v) => set({ control: v })} options={[{ value: "none", label: "No controls (descriptive)" }, { value: "product", label: "Control: product" }, { value: "score", label: "Control: score band" }, { value: "product_score", label: "Control: product + score" }, { value: "product_score_dti", label: "Control: product + score + DTI" }]} />
         {Object.keys(query).length > 0 && <Btn size="sm" kind="ghost" onClick={() => navigate("/app/fairness")}>Reset</Btn>}
       </div>
+      <LocalActionsNote />
+      {!fv && <ViewStatus v={v} what="fair lending analytics" />}
+      {fv && ai && fin && <>
       <Tabs value={tab} onChange={setTab} tabs={[{ id: "analysis", label: "Cohort analysis" }, { id: "pairs", label: "Comparative loan analysis" }, { id: "reasons", label: "Adverse action reasons" }, { id: "alerts", label: "Fair lending alerts", count: alerts.filter((a) => a.status !== "closed").length }]} />
       {tab === "analysis" && <>
         <div className="row gap-s wrap mb"><Badge tone="slate">{primary.total.toLocaleString()} decided applications</Badge><Badge tone={primary.missingPct > 0.1 ? "amber" : "slate"} title="Monitoring information not provided">{fmtPct(primary.missingPct)} monitoring info not provided ({primary.notProvided})</Badge><Badge tone="slate">Review thresholds: ratio &lt; {th.airReview}, |diff| ≥ {(th.ppReview * 100).toFixed(0)} pp, p &lt; {th.pValue}, min n {th.minSample}</Badge>{app.can("manage_settings") && <a className="xs" href="#/app/admin?tab=thresholds">Configure</a>}</div>
@@ -76,20 +81,21 @@ export function FairnessPage() {
           <TrendCard trend={trend} attr={attr} fmtV={fmtV} ref_={ref} title={`Quarterly trend — ${md.label}`} />
         </div>}
         <Card title="Controlled comparison" sub={control === "none" ? "Choose a control to compare within strata of legitimate underwriting characteristics." : `Weighted difference vs ${ref} within strata (${control.replace(/_/g, " + ")}).`} help="Mantel–Haenszel-style weighting: differences are computed within each stratum with at least 3 applicants per group and combined with weights n₁n₂/(n₁+n₂). This reduces confounding by the controlled factors but cannot rule out others, and is not causal.">
-          {control === "none" ? <p className="muted sm">Descriptive view only. Try “Control: product” with scenario S4 to see an apparent disparity shrink.</p> :
+          {control === "none" || !primary.controlled ? <p className="muted sm">Descriptive view only. Try “Control: product” with scenario S4 to see an apparent disparity shrink.</p> :
             <table className="tbl"><thead><tr><th>Group</th><th>Descriptive diff</th><th>Controlled diff</th><th>Strata used</th><th>Applications used</th><th>Interpretation</th></tr></thead><tbody>{primary.controlled.map((c) => { const g = primary.groups.find((x) => x.group === c.group)!; const shrink = Math.abs(c.diff) < Math.abs(g.diff) * 0.5; return <tr key={c.group}><td>{c.group}</td><td>{md.kind === "rate" ? (g.diff * 100).toFixed(1) + " pp" : g.diff.toFixed(2)}</td><td><strong>{md.kind === "rate" ? (c.diff * 100).toFixed(1) + " pp" : c.diff.toFixed(2)}</strong></td><td>{c.strata}</td><td>{c.usedN.toLocaleString()}</td><td className="sm">{!isFinite(c.diff) ? "Insufficient overlap" : shrink ? "Gap largely explained by controlled factors" : "Gap persists after controls — requires investigation"}</td></tr>; })}</tbody></table>}
         </Card>
       </>}
       {tab === "pairs" && (prot ? <Card title="Applications with similar legitimate characteristics but different outcomes" sub="Same product and policy version; score within 12, DTI within 2.5 points, income within 20%, same delinquency count. Select a pair to inspect side by side." pad={false}>
         <Table rows={pairs} rowKey={(p) => p.a.id + p.b.id} onRow={(p) => setPair({ a: p.a, b: p.b })} dense pageSize={15}
-          cols={[{ key: "a", label: "Declined", render: (p) => <Mono>{p.a.id}</Mono> }, { key: "b", label: "Approved", render: (p) => <Mono>{p.b.id}</Mono> }, { key: "p", label: "Product", render: (p) => productLabel(p.a.product) }, { key: "s", label: "Score (declined/approved)", render: (p) => `${p.a.score} / ${p.b.score}` }, { key: "d", label: "DTI", render: (p) => `${p.a.dti} / ${p.b.dti}` }, { key: "ai", label: "AI recs", render: (p) => <span className="row gap-xs"><OutcomeBadge v={p.a.aiRec} /><OutcomeBadge v={p.b.aiRec} /></span> }, { key: "h", label: "Human", render: (p) => `${p.a.reviewStatus} / ${p.b.reviewStatus}` }, { key: "c", label: "Cohorts (restricted)", render: (p) => `${p.a.mon[attr]} / ${p.b.mon[attr]}` }, { key: "r", label: "Declined reason", render: (p) => <span className="xs">{p.a.finalReasons.map((r) => r.code).join(", ")}</span> }]} />
+          cols={[{ key: "a", label: "Declined", render: (p) => <Mono>{p.a.id}</Mono> }, { key: "b", label: "Approved", render: (p) => <Mono>{p.b.id}</Mono> }, { key: "p", label: "Product", render: (p) => productLabel(p.a.product) }, { key: "s", label: "Score (declined/approved)", render: (p) => `${p.a.score} / ${p.b.score}` }, { key: "d", label: "DTI", render: (p) => `${p.a.dti} / ${p.b.dti}` }, { key: "ai", label: "AI recs", render: (p) => <span className="row gap-xs"><OutcomeBadge v={p.a.aiRec} /><OutcomeBadge v={p.b.aiRec} /></span> }, { key: "h", label: "Human", render: (p) => `${p.a.reviewStatus} / ${p.b.reviewStatus}` }, { key: "c", label: "Cohorts (restricted)", render: (p) => `${p.a.mon?.[attr] ?? "—"} / ${p.b.mon?.[attr] ?? "—"}` }, { key: "r", label: "Declined reason", render: (p) => <span className="xs">{p.a.finalReasons.map((r) => r.code).join(", ")}</span> }]} />
       </Card> : <Callout tone="info" title="Loan-level comparison restricted">Your role can view aggregate fair lending statistics but not loan-level monitoring data. Compliance officers and auditors can compare individual applications.</Callout>)}
       {tab === "reasons" && <Card title="Principal decline reasons by group" sub="Share of declined applications in each group citing each reason">
-        <table className="tbl"><thead><tr><th>Reason</th>{GROUPS[attr].map((g) => <th key={g} style={{ textAlign: "right" }}>{g}</th>)}</tr></thead><tbody>{Object.entries(reasons).sort().map(([code, m]) => { const tot = (g: string) => loans.filter((l) => l.final === "declined" && l.mon[attr] === g).length; return <tr key={code}><td>{code} — {REASON_CODES[code]}</td>{GROUPS[attr].map((g) => <td key={g} style={{ textAlign: "right" }}>{fmtPct((m[g] || 0) / Math.max(1, tot(g)))}</td>)}</tr>; })}</tbody></table>
+        <table className="tbl"><thead><tr><th>Reason</th>{GROUPS[attr].map((g) => <th key={g} style={{ textAlign: "right" }}>{g}</th>)}</tr></thead><tbody>{reasons.map((r) => <tr key={r.code}><td>{r.code} — {r.text ?? REASON_CODES[r.code]}</td>{GROUPS[attr].map((g) => <td key={g} style={{ textAlign: "right" }}>{fmtPct(r.shares[g] ?? 0)}</td>)}</tr>)}</tbody></table>
         <p className="muted xs">A reason that is cited much more often for one group (e.g. R10 “limited time at residence” after UnderwriteIQ v2.5) can indicate a model feature acting as a proxy and should be reviewed with the model owner.</p>
       </Card>}
       {tab === "alerts" && <div className="alert-list">{alerts.map((a) => <AlertRow key={a.id} a={a} />)}</div>}
-      <Modal open={!!pair} onClose={() => setPair(null)} title="Side-by-side comparison" wide footer={<><Btn onClick={() => navigate(`/app/loans/${pair?.a.id}`)}>Open declined application</Btn><Btn onClick={() => navigate(`/app/loans/${pair?.b.id}`)}>Open approved application</Btn></>}>{pair && <SideBySide a={pair.a} b={pair.b} prot={prot} />}</Modal>
+      </>}
+      <Modal open={!!pair} onClose={() => setPair(null)} title="Side-by-side comparison" wide footer={<><Btn onClick={() => navigate(`/app/loans/${pair?.a.id}`)}>Open declined application</Btn><Btn onClick={() => navigate(`/app/loans/${pair?.b.id}`)}>Open approved application</Btn></>}>{pair && <SideBySide a={pair.a} b={pair.b} prot={prot} ovs={fv?.overrides} notices={fv?.notices} />}</Modal>
       {inc && <IncidentModal onClose={() => setInc(false)} preset={{ type: "Potential fair lending disparity", title: `Potential disparity — ${productLabel(query.product ?? "all products")}${query.branch ? ", " + branchName(query.branch) : ""} (${md.label.toLowerCase()}, ${attr})` }} />}
     </div>
   );

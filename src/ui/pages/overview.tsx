@@ -1,7 +1,9 @@
 import { useMemo, useState, useEffect } from "react";
 import { useApp, rangeBounds, navigate, useRoute } from "../ctx";
 import { PageHeader, Stat, Card, LineChart, BarChart, HBars, Donut, Select, Btn, Badge, Tabs, download, Callout } from "../components";
-import { dashboard, type Filters } from "../../data/analytics";
+import { type Filters } from "../../data/analytics";
+import { useView } from "../api";
+import { ViewStatus, LocalActionsNote } from "../view";
 import { BRANCHES, DEPARTMENTS, PRODUCTS, VENDORS, MODEL_VERSIONS, INSTITUTIONS, systemName } from "../../data/reference";
 import { fmtNum, fmtPct, monthLabel, fmtDate, DEMO_NOW } from "../../lib/core";
 import { AlertRow } from "./shared";
@@ -17,20 +19,20 @@ export function Overview() {
   const app = useApp(); const { s } = app; const route = useRoute();
   const [f, setF] = useState<Filters>({});
   const bounds = useFilters(f);
-  const d = useMemo(() => dashboard(s, bounds), [s, JSON.stringify(bounds)]);
-  const k = d.kpi;
+  const v = useView<any>(app.inst, app.role, "overview", bounds as any);
   const [alertTab, setAlertTab] = useState("open");
   useEffect(() => { if (route.query.tab === "alerts") setTimeout(() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" }), 50); }, [route.query.tab]);
   const inst = INSTITUTIONS.find((i) => i.id === app.inst)!;
-  const months = d.series.map((x) => monthLabel(x.month));
   const q = (extra: Record<string, string | undefined>) => ({ product: f.product, branch: f.branch, ...extra });
   const exec = app.role === "executive";
   const alerts = s.alerts.filter((a) => (alertTab === "open" ? a.status !== "closed" : alertTab === "closed" ? a.status === "closed" : true)).sort((a, b) => ["critical", "high", "medium", "low"].indexOf(a.severity) - ["critical", "high", "medium", "low"].indexOf(b.severity) || b.at - a.at);
-  const demo = s.loans.filter((l) => l.demo).sort((a, b) => a.id.localeCompare(b.id));
+  const d = v.data; const k = d?.kpi;
+  const months = d ? d.series.map((x: any) => monthLabel(x.month)) : [];
+  const demo: { id: string; final: string; scenario?: string }[] = d?.demo ?? [];
   return (
     <div className="page">
       <PageHeader eyebrow={`${inst.name} • synthetic demo institution • ${inst.size.replace(" (synthetic)", "")}`} title="AI governance overview" sub={<>Where AI is used, how it influences lending decisions, where people intervene and what needs review. Demo clock: <strong>{fmtDate(DEMO_NOW)}</strong>.</>}
-        actions={<>{app.can("export_reports") && <Btn icon="download" onClick={async () => { const r = await buildReport(app.store, exec ? "board" : "executive", bounds, app.user, app.role); download(`LendTrace_${exec ? "Board" : "Executive"}_Report.pdf`, r.bytes as BlobPart, "application/pdf"); app.act("report.generated", { report: "executive", title: "Executive AI Governance Report", format: "pdf" }); }}>Executive report</Btn>}<Btn kind="primary" icon="compass" onClick={() => { app.setTour(true); app.setTourStep(0); }}>Guided demo</Btn></>} />
+        actions={<>{app.can("export_reports") && <Btn icon="download" onClick={async () => { if (!app.s.full) { app.toast("Records are still loading from the database. Try again in a moment.", "info"); return; } const r = await buildReport(app.store, exec ? "board" : "executive", bounds, app.user, app.role); download(`LendTrace_${exec ? "Board" : "Executive"}_Report.pdf`, r.bytes as BlobPart, "application/pdf"); app.act("report.generated", { report: "executive", title: "Executive AI Governance Report", format: "pdf" }); }}>Executive report</Btn>}<Btn kind="primary" icon="compass" onClick={() => { app.setTour(true); app.setTourStep(0); }}>Guided demo</Btn></>} />
       <div className="filters">
         <Select ariaLabel="Branch" value={f.branch ?? ""} onChange={(v) => setF({ ...f, branch: v || undefined })} options={[{ value: "", label: "All branches" }, ...BRANCHES.map((b) => ({ value: b.id, label: b.name }))]} />
         <Select ariaLabel="Department" value={f.dept ?? ""} onChange={(v) => setF({ ...f, dept: v || undefined })} options={[{ value: "", label: "All departments" }, ...DEPARTMENTS.map((x) => ({ value: x, label: x }))]} />
@@ -39,6 +41,8 @@ export function Overview() {
         <Select ariaLabel="Model version" value={f.modelVersion ?? ""} onChange={(v) => setF({ ...f, modelVersion: v || undefined })} options={[{ value: "", label: "All model versions" }, ...MODEL_VERSIONS.filter((m) => m.systemId === "AIS-001" || m.systemId === "AIS-002").map((m) => ({ value: m.id, label: `${systemName(m.systemId).split(" ")[0]} v${m.version}` }))]} />
         {Object.values(f).some(Boolean) && <Btn kind="ghost" size="sm" onClick={() => setF({})}>Clear filters</Btn>}
       </div>
+      <LocalActionsNote />
+      {!d ? <ViewStatus v={v} what="the overview" /> : <>
       <div className="kpis">
         <Stat label="Monitored AI interactions" value={fmtNum(k.interactions)} sub="model runs, document AI, pricing, assistants" onClick={() => navigate("/app/ledger", { ai: "1" })} spark={d.series.map((x) => x.aiEvents)} help="Count of ledger events produced by AI systems in the selected period." />
         <Stat label="AI-assisted applications" value={fmtNum(k.aiApps)} sub={`${fmtPct(k.aiPct)} of ${fmtNum(k.apps)} applications`} onClick={() => navigate("/app/loans", q({}))} />
@@ -85,6 +89,7 @@ export function Overview() {
         </Card>
       </div>
 
+      </>}
       <Card id="alerts" title="Alerts & review signals" sub="Generated by deterministic monitoring rules over recorded data. Each requires human review." actions={<Tabs value={alertTab} onChange={setAlertTab} tabs={[{ id: "open", label: "Open", count: s.alerts.filter((a) => a.status !== "closed").length }, { id: "closed", label: "Closed", count: s.alerts.filter((a) => a.status === "closed").length }, { id: "all", label: "All" }]} />}>
         <div className="alert-list">{alerts.slice(0, exec ? 8 : 40).map((a) => <AlertRow key={a.id} a={a} />)}</div>
       </Card>

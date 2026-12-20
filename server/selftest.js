@@ -12,6 +12,12 @@ import { handleNotification } from "./encompass/webhook.js";
 import { encompassClient, runDueJobs, webhookDeps, workerDeps } from "./encompass/connector.js";
 import { claimJobs, recordOutcome } from "./encompass/worker.js";
 import { assertAllowedUrl } from "./encompass/client.js";
+import { makeDataset } from "./dataset.js";
+import { digestOf } from "./seedPlan.js";
+import * as domain from "./generated/domain.mjs";
+
+const DS_TABLES = ["ds_meta", "ds_reference", "ds_applications", "ds_decisions", "ds_monitoring", "ds_overrides", "ds_notices", "ds_ai_events", "ds_alerts", "ds_complaints", "ds_incidents"];
+const DS_APP_TABLES = DS_TABLES.filter((t) => t !== "ds_monitoring");
 
 const results = [];
 function record(name, ok, detail) { results.push({ name, ok: Boolean(ok), detail }); }
@@ -48,7 +54,7 @@ export async function runSelftest() {
     // ---------------- roles and transport
     await check("Runtime roles log in without elevated attributes", async () => {
       const rows = [];
-      for (const role of ["app", "ingest"]) {
+      for (const role of ["app", "ingest", "fairlending"]) {
         rows.push(await withRole(role, async (x) => {
           const r = (await x.query("SELECT current_user AS u, r.rolsuper, r.rolbypassrls, r.rolcreaterole FROM pg_roles r WHERE r.rolname = current_user")).rows[0];
           // TLS is checked on the client socket: behind Neon's pooler, pg_stat_ssl describes the pooler's internal hop.
@@ -56,7 +62,7 @@ export async function runSelftest() {
           return { ...r, tls: Boolean(sock?.encrypted), certVerified: sock?.authorized === true };
         }));
       }
-      const ok = rows[0].u === "lt_app" && rows[1].u === "lt_ingest" && rows.every((r) => !r.rolsuper && !r.rolbypassrls && !r.rolcreaterole && r.tls && r.certVerified);
+      const ok = rows[0].u === "lt_app" && rows[1].u === "lt_ingest" && rows[2].u === "lt_fairlending" && rows.every((r) => !r.rolsuper && !r.rolbypassrls && !r.rolcreaterole && r.tls && r.certVerified);
       return { ok, detail: rows.map((r) => `${r.u}: superuser=${r.rolsuper} bypassrls=${r.rolbypassrls} tls=${r.tls} certificate verified=${r.certVerified}`).join("; ") };
     });
     await check("Schema lt is not exposed to PUBLIC or auto-generated API roles", async () => {
@@ -237,8 +243,80 @@ export async function runSelftest() {
       return { ok: blocked.length === bad.length && good, detail: `${blocked.length}/${bad.length} disallowed URLs blocked; allowlisted host permitted: ${good}` };
     });
   } finally {
+    // ---------------- synthetic dataset (migration 002), seeded for the demo tenants crfcu and hcb
+    await check("Dataset: row-level security is enabled and forced on every lt.ds_* table", async () => {
+      const r = (await c.query("SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'lt' AND p.tablename = c.relname AND p.policyname = 'tenant_isolation') AS pol FROM pg_class c WHERE c.relnamespace = 'lt'::regnamespace AND c.relname = ANY($1) AND c.relkind = 'r'", [DS_TABLES])).rows;
+      const bad = r.filter((x) => !x.relrowsecurity || !x.relforcerowsecurity || !x.pol).map((x) => x.relname);
+      return { ok: r.length === DS_TABLES.length && bad.length === 0, detail: `${r.length}/${DS_TABLES.length} tables; without forced RLS + tenant policy: ${bad.join(", ") || "none"}` };
+    });
+    await check("Dataset: a tenant cannot read another tenant's rows (every lt.ds_* table)", () => inRollback(c, async () => {
+      await as(c, "lt_app", "crfcu");
+      const own = {}, other = {};
+      for (const t of DS_APP_TABLES) {
+        own[t] = (await c.query(`SELECT count(*)::int AS n FROM lt.${t}`)).rows[0].n;
+        other[t] = (await c.query(`SELECT count(*)::int AS n FROM lt.${t} WHERE tenant_id = 'hcb'`)).rows[0].n;
+      }
+      await as(c, "lt_app", "hcb");
+      const reverse = (await c.query("SELECT count(*)::int AS n FROM lt.ds_applications WHERE tenant_id = 'crfcu'")).rows[0].n;
+      const joined = (await c.query("SELECT count(*)::int AS n FROM lt.ds_applications a JOIN lt.ds_ai_events e ON e.loan_id = a.loan_id WHERE a.tenant_id = 'crfcu' OR e.tenant_id = 'crfcu'")).rows[0].n;
+      await as(c, "lt_app", null);
+      const none = (await c.query("SELECT (SELECT count(*) FROM lt.ds_applications) + (SELECT count(*) FROM lt.ds_ai_events) + (SELECT count(*) FROM lt.ds_meta) AS n")).rows[0].n;
+      const leaked = Object.entries(other).filter(([, n]) => n > 0).map(([t]) => t);
+      const ok = own.ds_applications > 0 && own.ds_ai_events > 0 && leaked.length === 0 && reverse === 0 && joined === 0 && Number(none) === 0;
+      return { ok, detail: `crfcu sees own applications ${own.ds_applications}, AI events ${own.ds_ai_events}; hcb rows visible to crfcu: ${leaked.join(", ") || "none in " + DS_APP_TABLES.length + " tables"}; crfcu rows visible to hcb: ${reverse} (join: ${joined}); with no tenant: ${none}` };
+    }));
+    await check("Dataset: runtime roles cannot write; lt_ingest cannot read", () => inRollback(c, async () => {
+      await as(c, "lt_app", "crfcu");
+      const ins = await attempt(c, "INSERT INTO lt.ds_alerts (tenant_id, alert_id, ord, category, severity, status, raised_at, doc) VALUES ('crfcu','st-x',0,'x','low','open',now(),'{}')");
+      const upd = await attempt(c, "UPDATE lt.ds_decisions SET final_outcome = 'approved'");
+      const del = await attempt(c, "DELETE FROM lt.ds_ai_events");
+      const insB = await attempt(c, "INSERT INTO lt.ds_alerts (tenant_id, alert_id, ord, category, severity, status, raised_at, doc) VALUES ('hcb','st-x',0,'x','low','open',now(),'{}')");
+      await as(c, "lt_ingest", "crfcu");
+      const ing = await attempt(c, "SELECT count(*) FROM lt.ds_applications");
+      const all = [ins, upd, del, insB, ing];
+      return { ok: all.every((x) => !x.ok && x.code === "42501"), detail: `lt_app insert: ${ins.ok ? "allowed" : ins.code}; update: ${upd.ok ? "allowed" : upd.code}; delete: ${del.ok ? "allowed" : del.code}; insert for other tenant: ${insB.ok ? "allowed" : insB.code}; lt_ingest read: ${ing.ok ? "allowed" : ing.code}` };
+    }));
+    await check("Dataset: monitoring data only through lt_fairlending, tenant-scoped", () => inRollback(c, async () => {
+      await as(c, "lt_app", "crfcu");
+      const app = await attempt(c, "SELECT count(*) FROM lt.ds_monitoring");
+      await as(c, "lt_fairlending", "crfcu");
+      const own = (await c.query("SELECT count(*)::int AS n FROM lt.ds_monitoring")).rows[0].n;
+      const other = (await c.query("SELECT count(*)::int AS n FROM lt.ds_monitoring WHERE tenant_id = 'hcb'")).rows[0].n;
+      const flApps = await attempt(c, "SELECT count(*) FROM lt.ds_applications");
+      return { ok: !app.ok && app.code === "42501" && own > 0 && other === 0 && !flApps.ok, detail: `lt_app: ${app.ok ? "allowed" : app.code}; lt_fairlending own rows ${own}, other tenant ${other}, applications: ${flApps.ok ? "allowed" : flApps.code}` };
+    }));
+    await check("Dataset: seeded content matches the deterministic generator", async () => {
+      const out = [];
+      for (const tenant of domain.DEMO_TENANTS) {
+        await as(c, "owner", tenant);
+        const m = (await c.query("SELECT generator_version, content_sha256 FROM lt.ds_meta WHERE tenant_id = $1", [tenant])).rows[0];
+        const digest = digestOf(domain, domain.buildBase(tenant));
+        out.push({ tenant, ok: !!m && m.generator_version === domain.GENERATOR_VERSION && m.content_sha256 === digest, v: m?.generator_version, d: digest.slice(0, 12), s: m?.content_sha256?.slice(0, 12) });
+      }
+      await as(c, "owner", null);
+      return { ok: out.every((x) => x.ok), detail: out.map((x) => `${x.tenant}: stored ${x.s ?? "none"} (${x.v ?? "-"}) vs generated ${x.d}`).join("; ") };
+    });
+
     await c.end().catch(() => {});
   }
+
+  // ---------------- dataset API path (real logins as lt_app / lt_fairlending)
+  await check("Dataset API: views load as lt_app; verification finds only the deliberately altered demo records", async () => {
+    const d = makeDataset({ domain });
+    const parts = [];
+    let ok = true;
+    for (const tenant of domain.DEMO_TENANTS) {
+      const { state, meta } = await d.state(tenant);
+      const v = await d.verification(tenant);
+      const mon = await d.monitoring(tenant);
+      const expected = [...state.tamperedIds].sort().join(",");
+      const found = [...new Set(v.failures.map((f) => f.id))].sort().join(",");
+      const t = state.loans.length === meta.counts.ds_applications && v.checked === meta.counts.ds_ai_events && found === expected && mon.size === state.loans.length && state.loans.every((l) => l.mon === undefined);
+      ok &&= t;
+      parts.push(`${tenant}: ${state.loans.length} loans, ${v.checked} events verified, altered ${found || "none"} (expected ${expected || "none"}), monitoring rows ${mon.size} (not attached to cached loans)`);
+    }
+    return { ok, detail: parts.join("; ") };
+  });
 
   // ---------------- end to end (commits synthetic data to the demo tenant)
   await check("End to end: signed mock webhook → verify → queue → fetch-back → map → ledger → visible to the app", async () => {

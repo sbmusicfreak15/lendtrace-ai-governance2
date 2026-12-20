@@ -1,4 +1,7 @@
 import { useMemo, useState } from "react";
+import { useView } from "../api";
+import { ViewStatus, LocalActionsNote } from "../view";
+import { RequireFull } from "../view";
 import { useApp, useRoute, navigate, rangeBounds } from "../ctx";
 import { PageHeader, Card, Table, Btn, Select, Badge, Stat, Callout, Mono, KV, Field, Drawer } from "../components";
 import { OutcomeBadge, LoanLink, Emp } from "../domain";
@@ -14,17 +17,22 @@ export function AdversePage() {
   const app = useApp(); const { s } = app; const { query } = useRoute();
   const bounds = rangeBounds(app.range);
   const issue = (query.issue as AAIssue) || "";
-  const rows = useMemo(() => s.loans.filter((l) => (l.final === "declined" || l.final === "counteroffer") && (l.appAt >= (bounds.from ?? 0) || l.demo)).map((l) => ({ l, a: aaAnalysis(s, l, s.thresholds)! })), [s, bounds.from]);
+  const v = useView<{ rows: { l: { id: string; demo?: string; finalAt: number; product: string; finalReasons: string[] }; issues: { issue: AAIssue; detail: string }[]; noticeReasons: string[] | null }[]; aaNoticeDays: number; rule: { id: string; changeSummary: string } | null }>(app.inst, app.role, "adverse", { from: bounds.from });
+  // Documented reviews are journaled actions (this browser); overlay them on the server rows.
+  const reviews = useMemo(() => new Map(s.aaReviews.map((r) => [r.loanId, r])), [s]);
+  const rows = useMemo(() => (v.data?.rows ?? []).map((r) => ({ l: r.l, a: { issues: r.issues, noticeReasons: r.noticeReasons, review: reviews.get(r.l.id) } })), [v.data, reviews]);
   const counts = Object.fromEntries(ISSUE_ORDER.map((i) => [i, rows.filter((r) => r.a.issues.some((x) => x.issue === i)).length])) as Record<AAIssue, number>;
   const [onlyIssues, setOnlyIssues] = useState(true);
   const shown = rows.filter((r) => (issue ? r.a.issues.some((x) => x.issue === issue) : !onlyIssues || r.a.issues.some((x) => !["ai_final_differ", "pending_notice"].includes(x.issue))));
   const sel = query.loan ? s.loanById.get(query.loan) : undefined;
-  const rule = s.policyVersions.find((p) => p.policyId === "POL-AA" && p.status === "effective");
+  const rule = v.data?.rule;
   return (
     <div className="page">
       <PageHeader title="Adverse Action Notice Review" sub="Compare recorded decision factors with adverse action notices. LendTrace flags discrepancies for human review; it never issues notices to borrowers or invents historical reasons." />
-      <Callout tone="info" title="Configurable, versioned compliance rules">Timing check: notice within <strong>{s.thresholds.aaNoticeDays} days</strong> of the decision, from {rule?.id} ({rule?.changeSummary}). Illustrative reference: <a href="https://www.consumerfinance.gov/rules-policy/regulations/1002/9/" target="_blank" rel="noreferrer">Regulation B §1002.9</a>. Rules require institutional validation (e.g. counteroffers, incomplete applications and other timing provisions are not fully modeled).</Callout>
-      <div className="kpis">
+      <LocalActionsNote />
+      <Callout tone="info" title="Configurable, versioned compliance rules">Timing check: notice within <strong>{v.data?.aaNoticeDays ?? s.thresholds.aaNoticeDays} days</strong> of the decision, from {rule?.id} ({rule?.changeSummary}). Illustrative reference: <a href="https://www.consumerfinance.gov/rules-policy/regulations/1002/9/" target="_blank" rel="noreferrer">Regulation B §1002.9</a>. Rules require institutional validation (e.g. counteroffers, incomplete applications and other timing provisions are not fully modeled).</Callout>
+      {!v.data && <ViewStatus v={v} what="adverse action analysis" />}
+      {v.data && <><div className="kpis">
         {ISSUE_ORDER.filter((i) => i !== "pending_notice").map((i) => <Stat key={i} label={AA_LABEL[i]} value={counts[i]} tone={i === "ai_final_differ" ? undefined : counts[i] ? (i === "missing_notice" || i === "inconsistent_reason" || i === "unsupported_reason" ? "danger" : "warn") : undefined} onClick={() => navigate("/app/adverse-action", { issue: i })} help={i === "ai_final_differ" ? "Not an error by itself: when a human changes the AI outcome, the notice must reflect the reasons for the final decision." : undefined} />)}
         <Stat label="Notices requiring human review" value={rows.filter((r) => r.a.issues.some((x) => !["ai_final_differ", "pending_notice"].includes(x.issue)) && !r.a.review).length} sub="issues without a documented review" />
       </div>
@@ -35,11 +43,11 @@ export function AdversePage() {
       <Card pad={false}>
         <Table rows={shown} rowKey={(r) => r.l.id} onRow={(r) => navigate("/app/adverse-action", { ...query, loan: r.l.id })} initialSort={{ key: "d", dir: -1 }} dense
           cols={[{ key: "id", label: "Application", render: (r) => <span className="row gap-xs"><Mono>{r.l.id}</Mono>{r.l.demo && <Badge tone="violet">demo</Badge>}</span> }, { key: "d", label: "Decision date", sort: (r) => r.l.finalAt, render: (r) => fmtDate(r.l.finalAt) }, { key: "p", label: "Product", render: (r) => productLabel(r.l.product) },
-            { key: "dr", label: "Recorded decision reasons", render: (r) => <span className="xs">{r.l.finalReasons.map((x) => x.code).join(", ") || "—"}</span> }, { key: "nr", label: "Notice reasons", render: (r) => <span className="xs">{r.a.notice ? r.a.notice.reasons.map((t) => Object.entries(REASON_CODES).find(([, v]) => v === t)?.[0] ?? t).join(", ") : "—"}</span> },
+            { key: "dr", label: "Recorded decision reasons", render: (r) => <span className="xs">{r.l.finalReasons.join(", ") || "—"}</span> }, { key: "nr", label: "Notice reasons", render: (r) => <span className="xs">{r.a.noticeReasons ? r.a.noticeReasons.join(", ") : "—"}</span> },
             { key: "i", label: "Issues", render: (r) => <span className="row gap-xs wrap">{r.a.issues.map((x) => <Badge key={x.issue} tone={x.issue === "ai_final_differ" || x.issue === "pending_notice" ? "slate" : x.issue === "missing_notice" || x.issue === "inconsistent_reason" || x.issue === "unsupported_reason" ? "red" : "amber"}>{AA_LABEL[x.issue]}</Badge>)}</span>, width: "34%" },
             { key: "rv", label: "Review", render: (r) => (r.a.review ? <Badge tone="indigo">{r.a.review.result.replace(/_/g, " ")}</Badge> : <span className="muted xs">—</span>) }]} />
-      </Card>
-      <Drawer open={!!sel} onClose={() => navigate("/app/adverse-action", { ...query, loan: undefined })} title={`Notice review — ${sel?.id ?? ""}`} sub={sel ? `${productLabel(sel.product)} • decided ${fmtDate(sel.finalAt)}` : ""}>{sel && <Review l={sel} />}</Drawer>
+      </Card></>}
+      <Drawer open={!!query.loan} onClose={() => navigate("/app/adverse-action", { ...query, loan: undefined })} title={`Notice review — ${query.loan ?? ""}`} sub={sel ? `${productLabel(sel.product)} • decided ${fmtDate(sel.finalAt)}` : ""}>{s.full ? (sel ? <Review l={sel} /> : <p>Application not found.</p>) : <RequireFull><span /></RequireFull>}</Drawer>
     </div>
   );
 }
