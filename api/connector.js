@@ -4,13 +4,14 @@
 //      Tenant scope: system_admin key for that tenant. Global scope: platform operator (CRON_SECRET) only.
 //      Takes effect on the next request; no redeploy.
 import { config } from "../server/config.js";
-import { HttpError, bearer, clientIp, newRequestId, readRawBody, send, strictJsonParse } from "../server/http.js";
+import { HttpError, background, bearer, clientIp, newRequestId, readRawBody, send, strictJsonParse } from "../server/http.js";
 import { verifyApiKey } from "../server/auth.js";
 import { authorizeOperator } from "../server/operator.js";
 import { connectorStatus, lookupApiKey, rateLimit, verifyAndCheckpoint } from "../server/store.js";
 import { withRole, withTenant } from "../server/db.js";
 import { FIELD_MAP } from "../server/encompass/fields.js";
 import { NOT_SUPPLIED } from "../server/encompass/mapping.js";
+import { noteVerification } from "../server/ops/conditions.js";
 import { log } from "../server/log.js";
 
 export default async function handler(req, res) {
@@ -35,6 +36,7 @@ export default async function handler(req, res) {
         verifyAndCheckpoint(tenant, { write: false }),
         withRole("app", async (c) => (await c.query("SELECT max(version) AS head, count(*)::int AS n FROM lt.schema_migrations")).rows[0]),
       ]);
+      background(() => noteVerification(tenant, integrity)); // opens or closes the verification alert after the response
       return send(res, 200, {
         requestId, tenant, access,
         note: access === "demo-read" ? "Demo mode: read-only view of the synthetic demo tenant. Real deployments require an API key or SSO." : undefined,

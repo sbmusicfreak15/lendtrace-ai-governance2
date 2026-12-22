@@ -1,5 +1,6 @@
 // HTTP helpers for Vercel Node functions: bounded raw-body reads, strict JSON, uniform responses.
 import { randomId } from "./keys.js";
+import { setErrorHook } from "./log.js";
 
 export class HttpError extends Error {
   constructor(status, code, message) { super(message || code); this.status = status; this.code = code; }
@@ -69,6 +70,7 @@ export function send(res, status, body, extraHeaders = {}) {
   res.setHeader("x-content-type-options", "nosniff");
   for (const [k, v] of Object.entries(extraHeaders)) res.setHeader(k, v);
   res.end(JSON.stringify(body));
+  monitorTraffic();
 }
 
 export function bearer(req) {
@@ -85,3 +87,21 @@ export function waitUntil(promise) {
   } catch { /* fall through */ }
   return false;
 }
+
+// Runs a task after the response. Its failure is swallowed: background work never affects the request.
+export function background(task) {
+  waitUntil(Promise.resolve().then(task).catch(() => {}));
+}
+
+// ---- monitoring hooks (server/ops): error counts, and a check of operational conditions at most every 5 minutes.
+// Vercel's Hobby plan runs cron jobs once a day, so ordinary traffic is what notices problems in between.
+// Both run in the background, are inert without a database, and load the monitoring code only when needed.
+let lastCheck = 0;
+export function monitorTraffic(now = Date.now()) {
+  if (!process.env.DATABASE_URL || now - lastCheck < 60_000) return;
+  lastCheck = now;
+  background(() => import("./ops/hooks.js").then((m) => m.onTraffic()));
+}
+setErrorHook((msg) => {
+  if (process.env.DATABASE_URL) background(() => import("./ops/hooks.js").then((m) => m.onError(msg)));
+});

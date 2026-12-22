@@ -2,6 +2,7 @@
 import { config, signingKeysFor } from "../config.js";
 import { withRole, withTenant } from "../db.js";
 import { decryptField, encryptField, mockSigningKey, pseudonymize } from "../keys.js";
+import { background } from "../http.js";
 import { appendEvents, audit, rateLimit } from "../store.js";
 import { createClient } from "./client.js";
 import { mockFetch } from "./mock.js";
@@ -74,6 +75,10 @@ export async function runDueJobs({ tenant = null, maxJobs = 10, budgetMs = 8000 
       if (!job) break;
       results.push({ tenant: t, jobId: Number(job.id), ...(await runJob(job, deps)) });
     }
+  }
+  // A new dead letter opens an alert at once, in the background, instead of waiting for the daily check.
+  for (const t of new Set(results.filter((r) => r.status === "dead").map((r) => r.tenant))) {
+    background(() => import("../ops/conditions.js").then((m) => m.checkDeadLetters(t)));
   }
   return results;
 }

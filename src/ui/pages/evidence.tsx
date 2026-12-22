@@ -12,6 +12,7 @@ import { fmtDate, fmtDateTime, fmtNum, fmtPct, parseCsv, DEMO_NOW, DAY } from ".
 import { validateEvent, FIELDS, EVENT_TYPES, SAMPLE_JSON, SCHEMA_VERSION } from "../../../shared/eventSchema.js";
 import type { RoleId } from "../../data/types";
 import { EncompassPanel } from "./connector";
+import { OperationsPanel } from "./operations";
 
 // ---------------- Reports & examinations ----------------
 export function ReportsPage() {
@@ -226,7 +227,7 @@ export function AdminPage() {
   const [tab, setTab] = useState(query.tab ?? "users");
   return <div className="page">
     <PageHeader title="Administration & Settings" sub="Users and roles, permissions, activity logs, monitoring thresholds, retention and the integrity lab. Demo workspace — no real credentials." />
-    <Tabs value={tab} onChange={setTab} tabs={[{ id: "users", label: "Users & roles" }, { id: "perms", label: "Permission matrix" }, { id: "activity", label: "Activity log", count: s.activity.length }, { id: "thresholds", label: "Monitoring thresholds" }, { id: "integrity", label: "Integrity lab" }, { id: "data", label: "Data, retention & demo" }, { id: "security", label: "Security" }]} />
+    <Tabs value={tab} onChange={setTab} tabs={[{ id: "users", label: "Users & roles" }, { id: "perms", label: "Permission matrix" }, { id: "activity", label: "Activity log", count: s.activity.length }, { id: "thresholds", label: "Thresholds" }, { id: "integrity", label: "Integrity lab" }, { id: "data", label: "Data, retention & demo" }, { id: "security", label: "Security" }, { id: "operations", label: "Operations" }]} />
     {tab === "users" && <Card pad={false}><Table rows={EMPLOYEES} rowKey={(e) => e.id} pageSize={30} dense cols={[{ key: "id", label: "ID", render: (e) => <Mono>{e.id}</Mono> }, { key: "n", label: "Name", render: (e) => e.name, sort: (e) => e.name }, { key: "t", label: "Title", render: (e) => e.title }, { key: "r", label: "Role", render: (e) => roleLabel(e.role), sort: (e) => e.role }, { key: "d", label: "Department", render: (e) => e.department }, { key: "b", label: "Branch", render: (e) => e.branch }, { key: "l", label: "Approval authority", align: "right", render: (e) => (e.approvalLimit ? "$" + e.approvalLimit.toLocaleString() : "—") }, { key: "s", label: "Status", render: () => <Badge tone="slate">Synthetic user</Badge> }]} /></Card>}
     {tab === "perms" && <Card title="Role-based permissions" sub="Enforced in the action layer for every state change (and server-side on the ingestion API); hidden UI is a convenience, not the control." pad={false}><div className="tbl-scroll"><table className="tbl tbl-dense matrix"><thead><tr><th>Permission</th>{ROLES.map((r) => <th key={r.id} title={r.blurb}>{r.label}</th>)}</tr></thead><tbody>{ALL_PERMS.map((p) => <tr key={p}><td>{PERM_LABELS[p]}</td>{ROLES.map((r) => <td key={r.id} className="c">{permsFor(r.id as RoleId).includes(p) ? "●" : ""}</td>)}</tr>)}</tbody></table></div></Card>}
     {tab === "activity" && <Card pad={false}><Table rows={s.activity} rowKey={(a) => a.id} dense pageSize={30} cols={[{ key: "at", label: "When", render: (a) => fmtDateTime(a.at), sort: (a) => a.at }, { key: "u", label: "User", render: (a) => <Emp id={a.user} /> }, { key: "r", label: "Role", render: (a) => roleLabel(a.role) }, { key: "a", label: "Action", render: (a) => a.action }, { key: "t", label: "Target", render: (a) => <Mono>{a.target}</Mono> }, { key: "d", label: "Detail", render: (a) => <span className="sm">{a.detail}</span> }]} /></Card>}
@@ -234,6 +235,7 @@ export function AdminPage() {
     {tab === "integrity" && <IntegrityLab />}
     {tab === "data" && <DataPanel />}
     {tab === "security" && <Security />}
+    {tab === "operations" && <OperationsPanel />}
   </div>;
 }
 function Thresholds() {
@@ -281,6 +283,7 @@ function Security() {
     ["Authentication / SSO", "Partial", "Machine access: hashed, revocable per-tenant API keys. People: demo role switcher only; production needs SAML/OIDC SSO with phishing-resistant MFA."],
     ["Tenant isolation", "Implemented (server)", "Postgres row-level security on every tenant table, tenant set from the credential; per-tenant pseudonym keys. Browser demo datasets remain separate per institution."],
     ["Encryption in transit / at rest", "Partial", "HTTPS; verified TLS to the database; storage encrypted by the provider; sensitive fields AES-256-GCM in the application. Keys are env-held, not KMS."],
+    ["Operational monitoring", "Implemented (prototype)", "Alerts for failed ledger verification, dead letters, server errors and scheduled jobs; optional webhook delivery. Scheduled checks run once a day. See the Operations tab."],
     ["Secrets management", "Partial", "Vercel sensitive environment variables; one master key stretched with HKDF into purpose-bound keys. Production target: managed KMS and rotation."],
     ["Backups, retention & legal holds", "Designed / partially simulated", "Legal hold flags on cases; retention schedules documented; deletion workflow planned."],
   ];

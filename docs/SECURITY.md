@@ -45,7 +45,8 @@ browser ── GET /api/data ──▶ lt_app (tenant set per transaction) ─�
 | Encompass API client and mock | `server/encompass/client.js`, `mock.js` |
 | Mapping and field minimization | `server/encompass/mapping.js`, `fields.js` |
 | Queue, retry, dead-letter, reconciliation | `server/encompass/worker.js`, `connector.js` |
-| Endpoints | `api/ingest.js`, `api/encompass/*`, `api/jobs/*`, `api/connector.js`, `api/data.js`, `api/health.js`, `api/selftest.js` |
+| Alerts, job runs, status, log export | `db/migrations/006_ops.sql`, `server/ops/`, `server/jobs/`, `api/ops.js` |
+| Endpoints | `api/ingest.js`, `api/encompass/*`, `api/jobs/[job].js`, `api/ops.js`, `api/connector.js`, `api/data.js`, `api/health.js`, `api/selftest.js` |
 
 ---
 
@@ -82,13 +83,14 @@ browser ── GET /api/data ──▶ lt_app (tenant set per transaction) ─�
   - `lt_ingest`: `EXECUTE lt.append_event`, queue tables, receipts, audit inserts.
   - `lt_app`: read access, checkpoints, holds, purge and verification functions; `SELECT` (only) on the dataset tables except `lt.ds_monitoring`.
   - `lt_fairlending`: monitoring data only (`lt.monitoring_data`, `lt.ds_monitoring`). It now logs in, so the dataset API can read monitoring data without giving `lt_app` access; the migration runner and the self-test check that it has no elevated attributes.
+  - `lt_ops`: writes alerts, job runs and error counts, and nothing else. `lt_app` can only read them, so code serving pages cannot raise, close or hide an alert.
   - `lt_ingest` has no access to the dataset tables.
   - Role passwords are derived from `LT_MASTER_KEY` with HKDF and set by the migration runner. They are never printed.
   - Neon permits creating roles with SQL. The owner gets `SET` (not `INHERIT`) on these roles, for the self-test only.
 - **Dataset seeding:** `scripts/seed.mjs` runs at build time as the owner, under an advisory lock, one transaction per tenant with `lt.tenant_id` set. Every insert takes its tenant from `lt.require_tenant()`; every delete is filtered by it explicitly (the owner may bypass RLS, so the filter does not rely on it). A tenant is reseeded only when the stored generator version or SHA-256 content digest differs. The self-test recomputes the digest from the deterministic generator and compares.
 - **Dataset reads:** `/api/data` is GET-only, rate limited per IP, parameterized throughout, and caches each tenant's built state per warm function instance, keyed by the seed digest. Full event records are fetched per request; integrity verification recomputes every stored hash and chain link.
 - **Append-only ledger:** `lt.ledger_events` has no write grants. Triggers reject UPDATE, DELETE and TRUNCATE. `lt.append_event` takes a per-tenant advisory lock, links each event to the previous hash and hashes a JSON array of the chained fields (`sha256`). Corrections are new events: the connector derives event ids from the facts, so a changed decision appends a new event instead of overwriting.
-- **Verification:** `lt.verify_chain()` reports the first sequence gap, broken link or content mismatch. The worker writes MAC-signed checkpoints, and the status endpoint checks both the MAC and that the chain still reproduces the checkpointed hash.
+- **Verification:** `lt.verify_chain()` reports the first sequence gap, broken link or content mismatch. The worker writes MAC-signed checkpoints, and the status endpoint checks both the MAC and that the chain still reproduces the checkpointed hash. A failed checkpoint raises an alert, and the worker does not write a new one over it; `scripts/ops-checkpoint.mjs` does that deliberately, after an investigation, and is audited.
 - **Retention:**
   - `lt.retention_policies` sets the periods. The values are illustrative; the institution sets its own.
   - `lt.legal_holds` blocks deletion for the subjects it covers.
@@ -118,13 +120,22 @@ browser ── GET /api/data ──▶ lt_app (tenant set per transaction) ─�
   - `LT_ENCOMPASS_ENABLED`: deployment-level, needs a redeploy.
   - `lt.connector_settings`: global or per tenant, instant. Use `POST /api/connector` (global scope needs the platform operator's `CRON_SECRET`; tenant scope needs a system_admin key for that tenant) or `SELECT lt.set_connector_enabled(...)`.
 
+### Monitoring and alerts
+Incident steps are in [RUNBOOK.md](RUNBOOK.md) and the export format in [LOG-FORMAT.md](LOG-FORMAT.md).
+- **Conditions:** failed ledger verification or checkpoint, unreviewed dead letters, 10 server errors in 10 minutes, a scheduled job that failed or has not run for 26 hours. One alert stays open per condition; recovery is recorded. The alert history is append-only.
+- **Detection time:** cron runs once a day on the Hobby plan. Dead letters and errors are evaluated when they happen, and ordinary traffic triggers a check of the cheap conditions at most every five minutes, after the response is sent. A changed ledger row can go unnoticed for about a day. An external uptime monitor is needed for a full outage.
+- **Scope:** alerts and job runs belong to one tenant or to the platform, and row-level security keeps the two apart. Platform rows hold totals and fixed text only. The public status leaves out findings about a single institution, because with few institutions even "one ledger has a problem" would tell one about another.
+- **Webhook:** HTTPS on port 443, no IP-address hosts, every resolved address must be public and the connection is made to the address that was checked, redirects refused, 5 second limit, up to three attempts. The address is treated as a secret and never logged. Alert text is fixed wording, counts and a tenant id. Delivery is once in normal operation, and at least once if an instance stops between sending and recording.
+- **Failure:** monitoring runs in the background and its errors are swallowed, so it cannot fail a request. If the database is down, a message goes straight to the webhook without deduplication across instances.
+- **Demo:** the Operations tab is readable without sign-in while demo mode is on (synthetic data). Who may read it is decided in one function, `authorizeOperationsView` in `api/ops.js`.
+
 ### API keys
 - **Creation (owner only):** `SELECT lt.create_api_key('crfcu', 'integration', 'LOS feed');` returns `lt_<prefix>_<secret>` once.
 - **Revocation:** `SELECT lt.revoke_api_key('<prefix>');`
 - **Roles:**
   - `integration`: ingest events
   - `reader`: status feed
-  - `system_admin`: worker, reconciliation and the tenant kill switch
+  - `system_admin`: worker, reconciliation, log export, dead-letter review and the tenant kill switch
 
 ### Build pipeline and supply chain
 Branch protection and Dependabot alerts are repository settings the owner turns on (see the README).
@@ -177,7 +188,7 @@ Branch protection and Dependabot alerts are repository settings the owner turns 
 | Actions | Move the browser action journal to server-side, authorized writes (planned next) |
 | Ingestion | mTLS or IP allowlisting for partners; a managed queue; an edge rate limiter |
 | Evidence | WORM storage for evidence packages and checkpoints; external anchoring of chain heads |
-| Monitoring | SIEM export, alerting on verification failures and dead letters, on-call |
+| Monitoring | Checks more often than daily, an external uptime monitor, an on-call arrangement beyond one person, alerts on suspicious sign-ins, a log export tested with a real SIEM |
 | Assurance | Independent penetration test, SOC 2 Type II program, vendor risk documentation |
 | Vendor | Agreement and API access with ICE Mortgage Technology; confirmation of the open questions above |
 | Legal | Review of the mapping, retention periods and the adverse-action timing report by qualified counsel |

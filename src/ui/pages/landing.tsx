@@ -40,7 +40,7 @@ export function Landing() {
           <ul className="qs neutral">{["Synthetic data only — no real borrower information", "Simulated integrations, clearly labeled", "Tamper-evident hashing, not immutable storage", "Not legal advice, not a compliance certification", "A governance and evidence tool — not a replacement for compliance staff, counsel or independent model validation"].map((q) => <li key={q}><Icon name="lock" size={15} />{q}</li>)}</ul></div>
       </section>
       <section className="cta"><h2>See a challenged decision reconstructed in under five minutes.</h2><button className="btn btn-primary btn-lg" onClick={() => go(true)}><Icon name="compass" /> Start the guided demo</button></section>
-      <footer className="l-foot"><Logo size={20} /><span>LendTrace — portfolio prototype. Working name; trademark and domain availability unverified. All institutions, people, vendors and applicants are fictional.</span></footer>
+      <footer className="l-foot"><Logo size={20} /><span>LendTrace — portfolio prototype. Working name; trademark and domain availability unverified. All institutions, people, vendors and applicants are fictional.</span><a href="#/status">Service status</a></footer>
     </div>
   );
 }

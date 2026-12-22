@@ -2,13 +2,14 @@
 //   lt_ingest  – evidence writes (only via lt.append_event) and the connector queue
 //   lt_app     – reads, verification, checkpoints, retention, and every read of the synthetic dataset
 //   lt_fairlending – reads protected-class monitoring data (lt.ds_monitoring) and nothing else
+//   lt_ops     – writes operational alerts, job runs and error counts; no access to loans, the ledger or the dataset
 // Passwords for these roles are derived from LT_MASTER_KEY and set by the migration runner.
 // Every tenant-scoped transaction sets lt.tenant_id with set_config(..., true) (transaction-local),
 // from a server-side credential, and row-level security enforces it.
 import { ConfigError } from "./config.js";
 import { dbRolePassword } from "./keys.js";
 
-export const ROLE_NAMES = Object.freeze({ app: "lt_app", ingest: "lt_ingest", fairlending: "lt_fairlending" });
+export const ROLE_NAMES = Object.freeze({ app: "lt_app", ingest: "lt_ingest", fairlending: "lt_fairlending", ops: "lt_ops" });
 const TENANT_RE = /^[a-z0-9_-]{2,40}$/;
 
 let pgModule = null;

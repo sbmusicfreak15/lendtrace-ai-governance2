@@ -1,7 +1,9 @@
 // Minimal local server: serves dist/ and the /api functions with a Vercel-like req/res shim.
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const PORT = Number(process.env.PORT || 4173);
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".map": "application/json", ".png": "image/png" };
@@ -15,13 +17,20 @@ function shim(res) {
 createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   if (url.pathname.startsWith("/api/")) {
-    const name = url.pathname.slice(5).replace(/[^a-z]/g, "");
-    try {
-      const mod = await import(`../api/${name}.js`);
-      let body = ""; for await (const ch of req) body += ch;
-      try { req.body = body ? JSON.parse(body) : undefined; } catch { req.body = body; }
-      return mod.default(req, shim(res));
-    } catch (e) { res.statusCode = 404; return res.end(JSON.stringify({ error: "not_found" })); }
+    // Same routing as Vercel: api/<path>.js, or api/<dir>/[param].js with the last segment in req.query.
+    const path = url.pathname.slice(5).replace(/\/$/, "");
+    if (!/^[a-z-]+(\/[a-z-]+)*$/.test(path)) { res.statusCode = 404; return res.end(JSON.stringify({ error: "not_found" })); }
+    req.query = Object.fromEntries(url.searchParams);
+    let file = `api/${path}.js`;
+    if (!existsSync(file)) {
+      const dir = `api/${path.split("/").slice(0, -1).join("/")}`;
+      const dynamic = path.includes("/") && existsSync(dir) ? readdirSync(dir).find((f) => /^\[[a-z]+\]\.js$/.test(f)) : null;
+      if (!dynamic) { res.statusCode = 404; return res.end(JSON.stringify({ error: "not_found" })); }
+      req.query[dynamic.slice(1, -4)] = path.split("/").pop();
+      file = `${dir}/${dynamic}`;
+    }
+    try { return await (await import(pathToFileURL(file).href)).default(req, shim(res)); }
+    catch (e) { console.error(e); res.statusCode = 500; return res.end(JSON.stringify({ error: "internal_error" })); }
   }
   let p = normalize(join("dist", url.pathname === "/" ? "index.html" : url.pathname));
   if (!p.startsWith("dist")) { res.statusCode = 403; return res.end(); }

@@ -7,7 +7,7 @@
 // control, not authentication: real deployments need SSO and server-side sessions (see docs/SECURITY.md).
 // Every query runs as lt_app with the tenant set for the transaction (RLS); monitoring data only via lt_fairlending.
 import { config } from "../server/config.js";
-import { clientIp, newRequestId } from "../server/http.js";
+import { clientIp, monitorTraffic, newRequestId } from "../server/http.js";
 import { rateLimit } from "../server/store.js";
 import { log } from "../server/log.js";
 import { makeDataset, DatasetError } from "../server/dataset.js";
@@ -24,6 +24,7 @@ function reply(res, status, body) {
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
   res.end(encode(body));
+  monitorTraffic();
 }
 
 const str = (v, max = 80) => (typeof v === "string" ? v.slice(0, max) : Array.isArray(v) ? String(v[0] ?? "").slice(0, max) : "");
