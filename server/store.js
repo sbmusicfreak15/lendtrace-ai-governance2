@@ -41,27 +41,33 @@ export async function appendEvents(client, events) {
   return out;
 }
 
+// Verifies the chain AND every signed checkpoint. The chain alone cannot show that its newest events were removed, and
+// checking only the newest checkpoint would let the next one hide an earlier mismatch, so any checkpoint that no longer
+// matches keeps verification failing and no further checkpoint is written until someone investigates.
 export async function verifyAndCheckpoint(tenant, { write = false } = {}) {
   return withTenant("app", tenant, async (c) => {
     const v = (await c.query("SELECT * FROM lt.verify_chain()")).rows[0];
-    const last = (await c.query("SELECT seq, hash, mac, key_id, created_at FROM lt.ledger_checkpoints ORDER BY id DESC LIMIT 1")).rows[0] ?? null;
-    let checkpoint = null;
-    if (last) {
-      const expected = checkpointMac(tenant, Number(last.seq), last.hash);
-      const macOk = last.key_id === CHECKPOINT_KEY_ID && safeEqualString(expected, last.mac);
-      // The chain must still reproduce the checkpointed hash at that sequence number.
-      const at = Number(last.seq) === 0 ? { hash: "0".repeat(64) } : (await c.query("SELECT hash FROM lt.ledger_events WHERE seq = $1", [last.seq])).rows[0];
-      checkpoint = { seq: Number(last.seq), hash: last.hash, createdAt: last.created_at, macValid: macOk, matchesChain: Boolean(at && at.hash === last.hash) };
-    }
+    const rows = (await c.query(`SELECT k.seq, k.hash, k.mac, k.key_id, k.created_at, e.hash AS chain_hash
+      FROM lt.ledger_checkpoints k LEFT JOIN lt.ledger_events e ON e.tenant_id = k.tenant_id AND e.seq = k.seq ORDER BY k.id`)).rows;
+    const checks = rows.map((k) => {
+      const seq = Number(k.seq);
+      const macValid = k.key_id === CHECKPOINT_KEY_ID && safeEqualString(checkpointMac(tenant, seq, k.hash), k.mac);
+      return { seq, hash: k.hash, createdAt: k.created_at, macValid, matchesChain: (seq === 0 ? "0".repeat(64) : k.chain_hash) === k.hash };
+    });
+    const bad = checks.filter((k) => !k.macValid || !k.matchesChain);
+    const checkpoint = checks.at(-1) ?? null;
+    const headSeq = Number(v.head_seq);
+    const ok = v.ok && !bad.length;
+    const reason = v.reason ?? (bad.length ? (bad[0].matchesChain ? "signed checkpoint has an invalid signature" : "signed checkpoint does not match the chain: events were removed or rewritten") : null);
     let wrote = null;
-    if (write && v.ok && Number(v.head_seq) > 0 && (!last || Number(last.seq) < Number(v.head_seq))) {
-      const mac = checkpointMac(tenant, Number(v.head_seq), v.head_hash);
+    if (write && ok && headSeq > 0 && (!checkpoint || checkpoint.seq < headSeq)) {
+      const mac = checkpointMac(tenant, headSeq, v.head_hash);
       await c.query("INSERT INTO lt.ledger_checkpoints (tenant_id, seq, hash, mac, key_id) VALUES ($1,$2,$3,$4,$5)", [tenant, v.head_seq, v.head_hash, mac, CHECKPOINT_KEY_ID]);
-      wrote = { seq: Number(v.head_seq), hash: v.head_hash };
+      wrote = { seq: headSeq, hash: v.head_hash };
     }
     return {
-      verification: { checked: Number(v.checked), ok: v.ok, firstBadSeq: v.first_bad_seq == null ? null : Number(v.first_bad_seq), reason: v.reason, headSeq: Number(v.head_seq), headHash: v.head_hash },
-      checkpoint, wroteCheckpoint: wrote,
+      verification: { checked: Number(v.checked), ok, firstBadSeq: v.first_bad_seq != null ? Number(v.first_bad_seq) : bad.length ? bad[0].seq : null, reason, headSeq, headHash: v.head_hash },
+      checkpoint, checkpoints: { count: checks.length, failed: bad.map((k) => k.seq) }, wroteCheckpoint: wrote,
     };
   });
 }

@@ -51,6 +51,35 @@ if (process.env.DATABASE_URL) {
     await c.query("SELECT lt.rate_limit_hit('review:noise', 1000000, 60) FROM generate_series(1, 3000)");
     assert.equal((await q("SELECT hits FROM lt.rate_limits WHERE bucket = 'review:day'"))[0]?.hits, 3, "open window was deleted");
   }));
+  await t("DB: the ledger refuses timestamps its hash cannot tell apart", () => rolledBack(async () => {
+    await c.query("SELECT set_config('lt.tenant_id', 'hcb', true)");
+    for (const at of ["infinity", "-infinity", "0044-01-01 00:00:00+00 BC"]) {
+      await c.query("SAVEPOINT s");
+      await assert.rejects(c.query("SELECT * FROM lt.append_event($1, 'human_review', $2, 'api', NULL, '{}')", ["review-" + at, at]), /ledger_occurred_at_range/, at);
+      await c.query("ROLLBACK TO SAVEPOINT s");
+    }
+  }));
+  // Commits to a throwaway tenant, because verification uses its own lt_app connection.
+  await t("DB: removing the newest events is detected, and stays detected after new events and checkpoints", async () => {
+    const { withTenant } = await import("../server/db.js");
+    const { verifyAndCheckpoint } = await import("../server/store.js");
+    const T = "st_rev_" + randomUUID().slice(0, 8);
+    await c.query("INSERT INTO lt.tenants (id, name) VALUES ($1, 'review test')", [T]);
+    const append = (id) => withTenant("ingest", T, (x) => x.query("SELECT * FROM lt.append_event($1, 'human_review', now(), 'selftest', NULL, '{}')", [id]));
+    for (let i = 1; i <= 6; i++) await append("a" + i);
+    assert.equal((await verifyAndCheckpoint(T, { write: true })).wroteCheckpoint.seq, 6);
+    await c.query("BEGIN");
+    await c.query("SELECT set_config('lt.tenant_id', $1, true)", [T]);
+    await c.query("ALTER TABLE lt.ledger_events DISABLE TRIGGER USER");
+    await c.query("DELETE FROM lt.ledger_events WHERE tenant_id = $1 AND seq > 3", [T]);
+    await c.query("ALTER TABLE lt.ledger_events ENABLE TRIGGER USER");
+    await c.query("COMMIT");
+    const cut = await verifyAndCheckpoint(T, { write: true });
+    assert.equal(cut.verification.ok, false, "truncated chain reported as intact"); assert.equal(cut.verification.firstBadSeq, 6);
+    for (let i = 1; i <= 5; i++) await append("b" + i);
+    assert.equal((await verifyAndCheckpoint(T, { write: true })).wroteCheckpoint, null, "a new checkpoint covered up the mismatch");
+    assert.equal((await verifyAndCheckpoint(T)).verification.ok, false);
+  });
 
   await c.end();
 } else console.log("SKIP  database checks (no DATABASE_URL)");

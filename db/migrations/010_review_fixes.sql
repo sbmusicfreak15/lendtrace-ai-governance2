@@ -56,3 +56,10 @@ BEGIN
   END IF;
   RETURN v_hits <= p_limit;
 END $$;
+
+-- ---------------------------------------------------------------- 4. ledger timestamps the hash can represent
+-- lt.event_hash formats occurred_at as YYYY-MM-DD..., which is the same text for +infinity and -infinity and for a
+-- year AD and BC, so those values could be swapped without breaking the chain. New events must have a normal date.
+ALTER TABLE lt.ledger_events DROP CONSTRAINT IF EXISTS ledger_occurred_at_range;
+ALTER TABLE lt.ledger_events ADD CONSTRAINT ledger_occurred_at_range
+  CHECK (occurred_at >= '1900-01-01 00:00:00+00' AND occurred_at < '2200-01-01 00:00:00+00') NOT VALID;
