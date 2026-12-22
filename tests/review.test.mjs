@@ -42,6 +42,16 @@ if (process.env.DATABASE_URL) {
     assert.match(p.proconfig.join(), /pg_temp$/, "the runner's hardening step fixes the search_path");
   }));
 
+  await t("DB: a daily rate-limit window is not reset by unrelated traffic", () => rolledBack(async () => {
+    const hit = async (b, l, w) => (await q("SELECT lt.rate_limit_hit($1, $2, $3) AS ok", [b, l, w]))[0].ok;
+    await c.query("DELETE FROM lt.rate_limits");
+    for (let i = 0; i < 3; i++) await hit("review:day", 3, 86400);
+    // The counter's window opened at midnight UTC; make that more than an hour ago at any time of day.
+    await c.query("UPDATE lt.rate_limits SET window_start = window_start - interval '2 hours' WHERE bucket = 'review:day'");
+    await c.query("SELECT lt.rate_limit_hit('review:noise', 1000000, 60) FROM generate_series(1, 3000)");
+    assert.equal((await q("SELECT hits FROM lt.rate_limits WHERE bucket = 'review:day'"))[0]?.hits, 3, "open window was deleted");
+  }));
+
   await c.end();
 } else console.log("SKIP  database checks (no DATABASE_URL)");
 

@@ -37,3 +37,22 @@ DO $$ BEGIN EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', curren
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 SELECT lt.harden_functions();
+
+-- ---------------------------------------------------------------- 3. rate-limit windows longer than an hour
+-- 001 deleted every counter whose window STARTED more than an hour ago, so a window longer than an hour (a daily cap,
+-- a long lockout) was reset at random while still open. Each counter now records when it may be deleted.
+ALTER TABLE lt.rate_limits ADD COLUMN IF NOT EXISTS expires_at timestamptz NOT NULL DEFAULT now() + interval '1 hour';
+CREATE OR REPLACE FUNCTION lt.rate_limit_hit(p_bucket text, p_limit int, p_window_seconds int) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_start timestamptz := to_timestamp(floor(extract(epoch FROM now()) / p_window_seconds) * p_window_seconds);
+        v_hits int;
+BEGIN
+  INSERT INTO lt.rate_limits (bucket, window_start, hits, expires_at)
+  VALUES (p_bucket, v_start, 1, v_start + make_interval(secs => p_window_seconds) + interval '1 minute')
+  ON CONFLICT (bucket, window_start) DO UPDATE SET hits = lt.rate_limits.hits + 1
+  RETURNING hits INTO v_hits;
+  IF random() < 0.01 THEN
+    DELETE FROM lt.rate_limits WHERE expires_at < now();
+  END IF;
+  RETURN v_hits <= p_limit;
+END $$;
