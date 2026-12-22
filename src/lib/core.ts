@@ -163,8 +163,10 @@ export function normCdf(z: number) {
 }
 
 export function csvEscape(v: unknown) {
-  const s = v == null ? "" : String(v);
-  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  let s = v == null ? "" : String(v);
+  // Spreadsheets run text cells starting with these characters as formulas, and exports contain imported text.
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s) && !/^[+-]?\d+(\.\d+)?$/.test(s)) s = "'" + s;
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 export function toCsv(rows: Record<string, unknown>[], cols?: string[]) {
   if (!rows.length) return (cols || []).join(",") + "\n";

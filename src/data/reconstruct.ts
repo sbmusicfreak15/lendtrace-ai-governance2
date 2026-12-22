@@ -17,7 +17,7 @@ export const BASIS_LABEL: Record<Basis, string> = { fact: "Known fact (source re
 export function reconstruct(s: State, l: Loan, verifyOne: (e: AIEvent) => boolean): Reconstruction {
   const evs = (s.eventsByLoan.get(l.id) || []).slice().sort((a, b) => a.at - b.at);
   const failed = evs.filter((e) => !verifyOne(e)).map((e) => e.id);
-  const cov = loanCoverage(l, evs);
+  const cov = loanCoverage(l, evs, s.thresholds.aaNoticeDays);
   const missing = cov.filter((c) => c.status === "missing").map((c) => c.label);
   const mv = mvById(l.modelVersionId);
   const pv = s.policyVersions.find((p) => p.id === l.policyVersionId);

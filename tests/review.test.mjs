@@ -158,6 +158,39 @@ await t("Data API: malformed parameters are client errors, not server errors", a
   assert.equal((await viaApi({ name: "ledgerEvents", from: "1e300" }, "compliance_officer")).status, 200);
 });
 
+// ---------- analytics shown to users (bundled from source, because the page views do not export these directly)
+const { build } = await import("esbuild");
+const bundle = await build({ stdin: { contents: 'export * from "./src/data/analytics"; export { toCsv } from "./src/lib/core"; export { stateFromBase } from "./src/data/store";', resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, format: "esm", platform: "node", logLevel: "error", external: ["pdf-lib"] });
+const an = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+await t("Analytics: AUC gives tied scores half credit, whatever order the records are in", () => {
+  const loan = (aiScore, defaulted12m) => ({ aiScore, defaulted12m });
+  const tied = Array.from({ length: 40 }, (_, i) => loan(600, i < 20));
+  assert.equal(an.aucFor(tied), 0.5); assert.equal(an.aucFor([...tied].reverse()), 0.5);
+  assert.equal(an.aucFor([...Array.from({ length: 20 }, () => loan(500, true)), ...Array.from({ length: 20 }, () => loan(700, false))]), 1);
+});
+await t("Analytics: no disparity signal is raised against a reference group that is too small", () => {
+  const mk = (cohort, ok, i) => ({ id: cohort + i, final: ok ? "approved" : "declined", aiRec: "approve", mon: { cohort }, product: "auto" });
+  const loans = [...Array.from({ length: 8 }, (_, i) => mk("Cohort A", true, i)), ...Array.from({ length: 400 }, (_, i) => mk("Cohort B", i % 2 === 0, i))];
+  const f = an.fairness({ overrides: [] }, { loans, attr: "cohort", metric: "approval", stage: "final", control: "none", th: base.thresholds });
+  assert.equal(f.groups.find((g) => g.group === "Cohort B").classification, "insufficient_evidence");
+});
+await t("Analytics: the override rate counts the same applications above and below the line", () => {
+  const s = domain.stateFromBase(domain.buildBase("crfcu"), true); const d = an.dashboard(s, {});
+  const directional = new Set(s.overrides.filter((o) => an.DIRECTIONAL.has(o.kind)).map((o) => o.loanId));
+  const rate = (ls) => { const b = ls.filter((l) => an.decided(l) && l.aiRec !== "refer"); return b.length ? b.filter((l) => directional.has(l.id)).length / b.length : 0; };
+  assert.equal(d.kpi.overrideRate, rate(s.loans));
+  for (const m of d.series) assert.equal(m.overrideRate, rate(s.loans.filter((l) => new Date(l.appAt).toISOString().startsWith(m.month))), m.month);
+});
+await t("Analytics: audit coverage uses the configured notice window, like the adverse action page", () => {
+  const l = { ...base.loans.find((x) => x.final === "declined"), finalAt: Date.UTC(2026, 11, 1, 17) - 40 * 86_400_000, noticeId: undefined };
+  const status = (days) => an.loanCoverage(l, [], days).find((x) => x.type === "adverse_action_notice").status;
+  assert.equal(status(45), "pending"); assert.equal(status(30), "missing");
+});
+await t("CSV export: text that a spreadsheet would run as a formula is neutralized", () => {
+  assert.match(an.toCsv([{ a: '=HYPERLINK("http://x","y")' }]), /\n"'=/); assert.match(an.toCsv([{ a: "@SUM(A1)" }]), /\n'@/);
+  assert.match(an.toCsv([{ a: -2.5, b: "-2.5", c: "+7" }]), /\n-2\.5,-2\.5,\+7\n/);
+});
+
 // ---------- with a database
 if (process.env.DATABASE_URL) {
   const { ownerClient } = await import("../server/db.js");

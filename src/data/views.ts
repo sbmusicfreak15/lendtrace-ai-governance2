@@ -124,7 +124,7 @@ export function loanView(s: State, id: string, evs: AIEvent[], a: Access) {
   const sorted = evs.slice().sort((x, y) => x.at - y.at || x.seq - y.seq);
   const local = { ...s, eventsByLoan: new Map(s.eventsByLoan).set(id, sorted) } as State;
   const l = l0;
-  const cov = loanCoverage(l, sorted);
+  const cov = loanCoverage(l, sorted, s.thresholds.aaNoticeDays);
   const aa = aaAnalysis(local, l, s.thresholds);
   const pv = s.policyVersions.find((x) => x.id === l.policyVersionId);
   const later = pv ? s.policyVersions.filter((x) => x.policyId === pv.policyId && (x.effectiveFrom ?? 0) > (pv.effectiveFrom ?? 0) && x.status !== "draft").map((x) => ({ id: x.id, changeSummary: x.changeSummary })) : [];

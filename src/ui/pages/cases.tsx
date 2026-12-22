@@ -112,7 +112,7 @@ function EvidenceTab({ c }: { c: Complaint }) {
   const evs = (s.eventsByLoan.get(l.id) || []).slice().sort((a, b) => a.at - b.at);
   const ov = l.overrideId ? s.overrides.find((o) => o.id === l.overrideId) : undefined;
   const aa = aaAnalysis(s, l, s.thresholds);
-  const cov = loanCoverage(l, evs);
+  const cov = loanCoverage(l, evs, app.s.thresholds.aaNoticeDays);
   return <div className="stack">
     <Callout tone={rec.missing.length || rec.integrity.failed.length ? "warn" : "info"} title="Reconstruction summary">{rec.summary}</Callout>
     <div className="grid-2">
