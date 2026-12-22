@@ -1,0 +1,15 @@
+# Only what the image needs. Keeps local secrets and state out of the build.
+*
+!package.json
+!package-lock.json
+!vercel.json
+!tsconfig.json
+!api
+!db
+!public
+!scripts
+!server
+!shared
+!src
+!infra/container
+server/generated

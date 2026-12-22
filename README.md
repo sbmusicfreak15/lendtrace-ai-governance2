@@ -201,6 +201,8 @@ Every pull request and every push to `main` runs three GitHub Actions workflows:
 | `codeql.yml` | **Analyze (javascript-typescript)**, **Analyze (actions)** | errors in the run; findings are listed under Security > Code scanning |
 | `secret-scan.yml` | **Secret scan** | a credential-looking string in the pull request's history |
 
+A fourth workflow, `terraform.yml`, checks the AWS blueprint when `infra/` changes. Do not make it a required check: it does not run on other pull requests.
+
 Dependabot (`.github/dependabot.yml`) opens weekly grouped updates for npm packages and GitHub Actions; with security updates turned on it also opens fixes as advisories appear. Dependencies install with `npm ci` from the committed `package-lock.json`.
 
 **Branch protection (one-time setup by the repository owner).** In GitHub: Settings > Branches > Add branch ruleset (or "Add classic branch protection rule") for `main`, then turn on "Require a pull request before merging" and "Require status checks to pass", and add **Test and audit**, **Secret scan** and **Analyze (javascript-typescript)** as required checks. Also block force pushes and deletions.
@@ -209,7 +211,7 @@ Dependabot (`.github/dependabot.yml`) opens weekly grouped updates for npm packa
 
 ## Security considerations
 
-See **[docs/SECURITY.md](docs/SECURITY.md)** for the STRIDE threat model, each control and what remains.
+See **[docs/SECURITY.md](docs/SECURITY.md)** for the STRIDE threat model, each control and what remains. [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md) is a design for hosting LendTrace on AWS, as Terraform code; it has not been deployed.
 
 Implemented:
 - **Postgres row-level security** per tenant, and **least-privilege runtime roles**: the app never connects as the owner.

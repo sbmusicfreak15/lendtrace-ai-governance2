@@ -1,0 +1,8 @@
+# Local Terraform files. Never commit state: it can contain sensitive values.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+backend.tf
+# .terraform.lock.hcl is meant to be committed: it pins the provider's checksums.

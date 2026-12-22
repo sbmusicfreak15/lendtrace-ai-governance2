@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. None of these are secrets, but keep them out of the repository.
+aws_account_id  = "" # 12 digits, the dev account
+certificate_arn = "" # an issued ACM certificate in the same region
+image_tag       = "" # git commit SHA of the image to run
+alarm_email     = ""
+app_count       = 0 # remove this line once the first image is pushed and migrated
