@@ -4,6 +4,7 @@ import { RequireFull } from "./view";
 import { Icon, Logo, cx, Badge, Restricted, Btn, Select } from "./components";
 import { INSTITUTIONS, ROLES, EMPLOYEES, roleLabel, empById } from "../data/reference";
 import { Landing } from "./pages/landing";
+import { StatusPage } from "./pages/status";
 import { Overview } from "./pages/overview";
 import { LoansPage, LoanDetail } from "./pages/loans";
 import { LedgerPage } from "./pages/ledger";
@@ -140,9 +141,11 @@ function Routes({ path }: { path: string }) {
   }
 }
 
+const PublicPage = ({ path }: { path: string }) => (path === "/status" ? <StatusPage /> : <Landing />);
+
 function AppInner() {
   const route = useRoute();
-  if (!route.path.startsWith("/app")) return <Landing />;
+  if (!route.path.startsWith("/app")) return <PublicPage path={route.path} />;
   return <Shell path={route.path}><Routes path={route.path} /></Shell>;
 }
 
@@ -153,6 +156,6 @@ function Loading({ t, retry }: { t: TenantEntry; retry: () => void }) {
 
 export function App() {
   const route = useRoute();
-  if (!route.path.startsWith("/app")) return <Landing />;
+  if (!route.path.startsWith("/app")) return <PublicPage path={route.path} />;
   return <AppProvider loading={(t, retry) => <Loading t={t} retry={retry} />}><AppInner /></AppProvider>;
 }

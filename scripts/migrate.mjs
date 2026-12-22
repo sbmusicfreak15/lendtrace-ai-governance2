@@ -22,6 +22,7 @@ const ROLES = [
   { name: "lt_app", login: true },
   { name: "lt_ingest", login: true },
   { name: "lt_fairlending", login: true },
+  { name: "lt_ops", login: true },
 ];
 const literal = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 

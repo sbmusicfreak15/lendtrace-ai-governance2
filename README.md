@@ -107,7 +107,8 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 - `src/data/reports.ts`, `src/data/pdf.ts` — reports and evidence packages.
 - `src/data/permissions.ts` — role → permission matrix and route guards.
 - `shared/eventSchema.js` — ingestion schema used by the importer **and** the API.
-- `api/*.js` — Vercel functions: authenticated ingest, Encompass webhook and mock sender, worker, reconciliation, connector status / kill switch, health, preview self-test.
+- `server/ops/`, `server/jobs/` — alerts, webhook delivery, status, log export, and the daily duties run by `api/jobs/[job].js` (add new daily work in `server/jobs/registry.js`).
+- `api/*.js` — Vercel functions: authenticated ingest, Encompass webhook and mock sender, daily jobs, operations (status, alerts, log export), connector status / kill switch, health, preview self-test.
 - `db/migrations/` + `scripts/migrate.mjs` — Postgres schema applied at build time (checksummed). `002_dataset.sql` adds the tenant-scoped dataset tables; `scripts/seed.mjs` seeds them.
 - `api/data.js` + `server/dataset.js` — read-only dataset API (runs as `lt_app`; monitoring data only through `lt_fairlending`).
 - `server/` — keys and encryption, database roles, auth, logging, and `server/encompass/` (signature verification, SSRF-allowlisted client, mock API, mapping, queue).
@@ -150,6 +151,8 @@ The app now reads its data from Postgres, so a local run needs `DATABASE_URL` (a
 | `LT_DEMO_MODE` | `on` enables demo conveniences (mock mode only), including the read-only dataset API `/api/data` |
 | `LT_SELFTEST_ENABLED` | `true` enables `/api/selftest` on preview deployments only |
 | `CRON_SECRET` (secret) | Lets Vercel Cron call the worker and reconciliation |
+| `LT_ALERT_WEBHOOK_URL` (secret) | Optional. HTTPS address that receives operational alerts in Slack's format. Production only. Unset: alerts are recorded and shown in the app |
+| `LT_ALERT_WEBHOOK_HOSTS`, `LT_ALERT_REMINDER_HOURS`, `LT_ALERT_ERROR_THRESHOLD` | Optional alert settings: exact host allowlist, reminder interval (24), server errors in 10 minutes that open an alert (10) |
 
 Live-mode Encompass variables are listed in [docs/ENCOMPASS.md](docs/ENCOMPASS.md). No secrets are stored in the repository.
 
@@ -218,6 +221,7 @@ Implemented:
 - **Access and input controls:** hashed, revocable **per-tenant API keys**, rate limits, strict input limits, redacting logs.
 - **Encompass connector:** signed webhooks with replay protection, an SSRF allowlist, retry with dead-letter and reconciliation, and a kill switch.
 - **Retention** with legal holds and an audited purge.
+- **Operational monitoring:** alerts for failed ledger verification, dead letters, server errors and scheduled jobs, a public status page (`/#/status`) and a log export ([format](docs/LOG-FORMAT.md), [incident runbook](docs/RUNBOOK.md)). Scheduled checks run once a day on the current hosting plan.
 - **From the browser app:** role-based permissions, protected-data segregation, security headers/CSP, synthetic data only.
 
 Still required for commercial deployment:

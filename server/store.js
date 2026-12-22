@@ -54,7 +54,9 @@ export async function verifyAndCheckpoint(tenant, { write = false } = {}) {
       checkpoint = { seq: Number(last.seq), hash: last.hash, createdAt: last.created_at, macValid: macOk, matchesChain: Boolean(at && at.hash === last.hash) };
     }
     let wrote = null;
-    if (write && v.ok && Number(v.head_seq) > 0 && (!last || Number(last.seq) < Number(v.head_seq))) {
+    // Never checkpoint over a failed checkpoint: that would sign a rewritten chain and hide the evidence.
+    const checkpointOk = !checkpoint || (checkpoint.macValid && checkpoint.matchesChain);
+    if (write && v.ok && checkpointOk && Number(v.head_seq) > 0 && (!last || Number(last.seq) < Number(v.head_seq))) {
       const mac = checkpointMac(tenant, Number(v.head_seq), v.head_hash);
       await c.query("INSERT INTO lt.ledger_checkpoints (tenant_id, seq, hash, mac, key_id) VALUES ($1,$2,$3,$4,$5)", [tenant, v.head_seq, v.head_hash, mac, CHECKPOINT_KEY_ID]);
       wrote = { seq: Number(v.head_seq), hash: v.head_hash };
