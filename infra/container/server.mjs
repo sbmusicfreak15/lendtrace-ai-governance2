@@ -26,7 +26,7 @@ export function compileSource(source) {
   const re = (rest ? source.slice(0, rest.index) : source).replace(/:[A-Za-z_]\w*|\(\.\*\)|[^:()*]+|./g, (t) => {
     if (t === "(.*)") return "(?:.*)";
     if (/^:\w/.test(t)) return `(?<${t.slice(1)}>[^/]+)`;
-    if (/^[^:()*]+$/.test(t) && !/[?+{}|\\]/.test(t)) return t.replace(/[.^$[\]]/g, "\\$&");
+    if (/^[^:()*]+$/.test(t) && !/[?+{}|\\]/.test(t)) return t.replace(/[.^$[\]\\]/g, "\\$&");
     throw new Error(`vercel.json pattern not supported outside Vercel: ${source}`);
   });
   return new RegExp(`^${re}${rest ? `(?:/(?<${rest[1]}>.*))?` : ""}$`);
