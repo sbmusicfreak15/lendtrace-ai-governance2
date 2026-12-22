@@ -1,5 +1,6 @@
 // HTTP helpers for Vercel Node functions: bounded raw-body reads, strict JSON, uniform responses.
 import { randomId } from "./keys.js";
+import { setErrorHook } from "./log.js";
 
 export class HttpError extends Error {
   constructor(status, code, message) { super(message || code); this.status = status; this.code = code; }
@@ -15,7 +16,9 @@ export async function readRawBody(req, maxBytes) {
     return req.rawBody;
   }
   const chunks = []; let size = 0;
-  for await (const chunk of req) {
+  // Leaving a plain "for await" early destroys the socket, and the caller would see a dropped connection, not the 413.
+  const source = typeof req.iterator === "function" ? req.iterator({ destroyOnReturn: false }) : req;
+  for await (const chunk of source) {
     size += chunk.length;
     if (size > maxBytes) throw new HttpError(413, "payload_too_large");
     chunks.push(Buffer.from(chunk));
@@ -51,6 +54,28 @@ export function strictJsonParse(raw, { maxDepth = 12 } = {}) {
   return value;
 }
 
+// JSON.parse keeps the last of two equal keys, so two readers can disagree about what a body says. Refuse them.
+// Expects text that JSON.parse already accepted.
+export function rejectDuplicateKeys(text) {
+  const stack = []; let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      if (expectKey) {
+        const key = JSON.parse(text.slice(i, j + 1)); const keys = stack[stack.length - 1];
+        if (keys.has(key)) throw new HttpError(400, "duplicate_key", `The key ${JSON.stringify(key.slice(0, 80))} appears twice in one object`);
+        keys.add(key); expectKey = false;
+      }
+      i = j;
+    } else if (ch === "{") { stack.push(new Set()); expectKey = true; }
+    else if (ch === "[") { stack.push(null); expectKey = false; }
+    else if (ch === "}" || ch === "]") { stack.pop(); expectKey = false; }
+    else if (ch === ",") expectKey = stack[stack.length - 1] !== null;
+  }
+}
+
 export function clientIp(req) {
   const h = req.headers || {};
   const v = h["x-vercel-forwarded-for"] || h["x-real-ip"] || String(h["x-forwarded-for"] || "").split(",")[0] || "";
@@ -69,6 +94,7 @@ export function send(res, status, body, extraHeaders = {}) {
   res.setHeader("x-content-type-options", "nosniff");
   for (const [k, v] of Object.entries(extraHeaders)) res.setHeader(k, v);
   res.end(JSON.stringify(body));
+  monitorTraffic();
 }
 
 export function bearer(req) {
@@ -85,3 +111,21 @@ export function waitUntil(promise) {
   } catch { /* fall through */ }
   return false;
 }
+
+// Runs a task after the response. Its failure is swallowed: background work never affects the request.
+export function background(task) {
+  waitUntil(Promise.resolve().then(task).catch(() => {}));
+}
+
+// ---- monitoring hooks (server/ops): error counts, and a check of operational conditions at most every 5 minutes.
+// Vercel's Hobby plan runs cron jobs once a day, so ordinary traffic is what notices problems in between.
+// Both run in the background, are inert without a database, and load the monitoring code only when needed.
+let lastCheck = 0;
+export function monitorTraffic(now = Date.now()) {
+  if (!process.env.DATABASE_URL || now - lastCheck < 60_000) return;
+  lastCheck = now;
+  background(() => import("./ops/hooks.js").then((m) => m.onTraffic()));
+}
+setErrorHook((msg) => {
+  if (process.env.DATABASE_URL) background(() => import("./ops/hooks.js").then((m) => m.onError(msg)));
+});

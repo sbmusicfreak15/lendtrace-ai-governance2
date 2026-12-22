@@ -4,6 +4,7 @@
 import { fmtDateTime, fmtDate, fmtMoney, DAY, DEMO_NOW } from "../lib/core";
 import { empName, productLabel, branchName, mvById, systemName, REASON_CODES, POLICIES, INSTITUTIONS } from "./reference";
 import { aaAnalysis, comparables, loanCoverage, AA_LABEL } from "./analytics";
+import { proposalSentences } from "./approvals";
 import type { State } from "./store";
 import { FINDING_LABEL, STAGES } from "./store";
 import type { AIEvent, Complaint, Loan } from "./types";
@@ -17,7 +18,7 @@ export const BASIS_LABEL: Record<Basis, string> = { fact: "Known fact (source re
 export function reconstruct(s: State, l: Loan, verifyOne: (e: AIEvent) => boolean): Reconstruction {
   const evs = (s.eventsByLoan.get(l.id) || []).slice().sort((a, b) => a.at - b.at);
   const failed = evs.filter((e) => !verifyOne(e)).map((e) => e.id);
-  const cov = loanCoverage(l, evs);
+  const cov = loanCoverage(l, evs, s.thresholds.aaNoticeDays);
   const missing = cov.filter((c) => c.status === "missing").map((c) => c.label);
   const mv = mvById(l.modelVersionId);
   const pv = s.policyVersions.find((p) => p.id === l.policyVersionId);
@@ -63,6 +64,7 @@ export function reconstruct(s: State, l: Loan, verifyOne: (e: AIEvent) => boolea
     humanItems.push({ basis: ov.withinAuthority ? "fact" : "integrity", text: `${ov.authority}.${ov.secondApprover ? ` Secondary approval: ${empName(ov.secondApprover)}.` : ""}` });
   } else humanItems.push({ basis: hr ? basisOf(hr) : "missing", text: hr ? `${empName(l.reviewer)} completed human review on ${fmtDateTime(l.reviewAt)} and upheld the AI recommendation.` : `Loan record shows review by ${empName(l.reviewer)}, but the human review event is missing from the ledger.`, ref: hr?.id });
   for (const o of termOvs) humanItems.push({ basis: o.documentation === "sufficient" ? "rationale" : "missing", text: `Terms changed by ${empName(o.by)}: ${o.from} → ${o.to}. Justification: “${o.justification}”.` });
+  for (const x of proposalSentences(s, l.id, Date.now())) humanItems.push({ basis: "attested", text: x.text, ref: x.ref });
   sections.push({ title: "Human intervention", items: humanItems });
 
   const fd = evOf("final_decision");

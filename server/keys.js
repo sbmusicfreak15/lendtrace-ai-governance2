@@ -58,16 +58,56 @@ export function decryptField(token, aad) {
   const parts = String(token).split(".");
   if (parts.length !== 5 || parts[0] !== "v1" || !/^[a-z0-9]{1,8}$/.test(parts[1])) throw new Error("malformed ciphertext");
   const [, kid, iv, ct, tag] = parts;
-  const d = createDecipheriv("aes-256-gcm", deriveKey("field:" + kid), fromB64u(iv));
+  // Without a fixed length Node accepts tags cut down to 4 bytes, which are easy to forge.
+  const d = createDecipheriv("aes-256-gcm", deriveKey("field:" + kid), fromB64u(iv), { authTagLength: 16 });
   d.setAAD(Buffer.from(String(aad), "utf8"));
   d.setAuthTag(fromB64u(tag));
   return Buffer.concat([d.update(fromB64u(ct)), d.final()]).toString("utf8");
 }
 
+// The same encryption for binary files: "v1" | key id length | key id | iv (12) | tag (16) | ciphertext.
+export function encryptBytes(plain, aad) {
+  const kid = Buffer.from(currentFieldKeyId(), "utf8"); const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", deriveKey("field:" + kid.toString()), iv);
+  c.setAAD(Buffer.from(String(aad), "utf8"));
+  const ct = Buffer.concat([c.update(plain), c.final()]);
+  return Buffer.concat([Buffer.from("v1"), Buffer.from([kid.length]), kid, iv, c.getAuthTag(), ct]);
+}
+export function decryptBytes(blob, aad) {
+  const n = blob[2]; const kid = blob.subarray(3, 3 + n).toString("utf8");
+  if (blob.subarray(0, 2).toString() !== "v1" || !/^[a-z0-9]{1,8}$/.test(kid) || blob.length < 3 + n + 28) throw new Error("malformed ciphertext");
+  const at = 3 + n;
+  const d = createDecipheriv("aes-256-gcm", deriveKey("field:" + kid), blob.subarray(at, at + 12), { authTagLength: 16 });
+  d.setAAD(Buffer.from(String(aad), "utf8"));
+  d.setAuthTag(blob.subarray(at + 12, at + 28));
+  return Buffer.concat([d.update(blob.subarray(at + 28)), d.final()]);
+}
+
+// ---- ids shown outside: database ids count every institution's rows together, so a gap between two of one's own shows
+// how busy the others are. These are stable and unique for one tenant and kind, and say nothing else.
+export function opaqueId(tenantId, kind, id) {
+  return createHmac("sha256", deriveKey("opaque-id")).update(JSON.stringify([tenantId ?? null, kind, String(id)])).digest("hex").slice(0, 24);
+}
+
 // ---- ledger checkpoint MAC (key never stored in the database)
 export const CHECKPOINT_KEY_ID = "cp1";
-export function checkpointMac(tenantId, seq, hash) {
-  return createHmac("sha256", deriveKey("checkpoint:" + CHECKPOINT_KEY_ID)).update(JSON.stringify([tenantId, Number(seq), hash])).digest("hex");
+/** For signing or checking many checkpoints: derives the key once. */
+export function checkpointSigner() {
+  const key = deriveKey("checkpoint:" + CHECKPOINT_KEY_ID);
+  return (tenantId, seq, hash) => createHmac("sha256", key).update(JSON.stringify([tenantId, Number(seq), hash])).digest("hex");
+}
+export const checkpointMac = (tenantId, seq, hash) => checkpointSigner()(tenantId, seq, hash);
+
+// One-way label of the checkpoint key (migration 015): tells "signed with a different key" from "signature altered".
+export const checkpointKeyFingerprint = () => createHash("sha256").update(deriveKey("checkpoint-fingerprint:" + CHECKPOINT_KEY_ID)).digest("hex").slice(0, 16);
+
+// Signs the owner's decision to close a failed checkpoint (migration 012), so database access alone cannot forge one.
+/** Signs the progress of the rolling full verification (lt.ledger_sweeps). */
+export function sweepMac(tenantId, fields) {
+  return createHmac("sha256", deriveKey("ledger-sweep:" + CHECKPOINT_KEY_ID)).update(JSON.stringify([tenantId, ...fields])).digest("hex");
+}
+export function checkpointReviewMac(tenantId, checkpointId, replacedBy, reason) {
+  return createHmac("sha256", deriveKey("checkpoint-review:" + CHECKPOINT_KEY_ID)).update(JSON.stringify([tenantId, String(checkpointId), String(replacedBy), reason])).digest("hex");
 }
 
 // ---- credentials derived for internal use

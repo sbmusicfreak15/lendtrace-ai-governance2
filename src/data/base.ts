@@ -4,6 +4,7 @@
 
 import { canonical, sha256, pad } from "../lib/core";
 import { generate } from "./generate";
+import { DEFAULT_THRESHOLDS } from "./labels";
 import { AI_SYSTEMS, VENDORS, POLICY_VERSIONS_SEED, INTEGRATIONS_SEED } from "./reference";
 import type {
   AANotice, AIEvent, AISystem, ActivityLog, Alert, Complaint, ExamPackage, ImportBatch, Incident, IntegrationSource,
@@ -16,7 +17,7 @@ export const GENERATOR_VERSION = "2026-12-20.1";
 export const LOAN_COUNTS: Record<string, number> = { crfcu: 5000, hcb: 900 };
 export const DEMO_TENANTS = Object.keys(LOAN_COUNTS);
 
-export const DEFAULT_THRESHOLDS: Thresholds = { airReview: 0.8, ppReview: 0.05, minSample: 30, pValue: 0.05, overrideRateMultiple: 2.5, psiAlert: 0.2, approvalShiftPp: 0.05, overrideRateAlert: 0.15, aaNoticeDays: 30 };
+export { DEFAULT_THRESHOLDS };
 
 const HCB_SYSTEMS = ["AIS-001", "AIS-002", "AIS-003", "AIS-004", "AIS-005", "AIS-007", "AIS-010", "AIS-012"];
 

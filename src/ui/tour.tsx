@@ -3,8 +3,8 @@ import { useApp, navigate, useRoute } from "./ctx";
 import { Btn, Icon } from "./components";
 
 export function Tour() {
-  const app = useApp(); const { s } = app; const route = useRoute();
-  const c1005 = s.complaints.find((c) => c.loanId === "LN-DEMO-1005")?.id ?? s.complaints[0]?.id;
+  const app = useApp(); const route = useRoute();
+  const c1005 = app.shell.tourComplaint ?? "";
   const steps: { title: string; body: string; path: string; q?: Record<string, string>; role?: string }[] = [
     { title: "1. The executive dashboard", body: "Every tile is computed from the underlying records. Note the AI-assisted share, the directional override rate, audit coverage and the open fair lending review signals.", path: "/app" },
     { title: "2. Spot a review signal", body: "Scroll to “Alerts & review signals”. The high-severity alert says the AI decline rate for personal and auto loans changed for Cohort B after UnderwriteIQ v2.5. It is classified “Requires investigation” — not a conclusion.", path: "/app", q: { tab: "alerts" } },
@@ -20,7 +20,7 @@ export function Tour() {
     { title: "12. Download the evidence package", body: "Click “Evidence package (PDF)” at the top right. It contains the case summary, allegation, chronology, AI outputs, human actions, policy versions, notice, comparables, missing information, integrity verification, findings and corrective actions.", path: `/app/complaints/${c1005}` },
   ];
   const i = Math.min(app.tourStep, steps.length - 1); const st = steps[i];
-  useEffect(() => { if (app.role !== "compliance_officer") app.setRole("compliance_officer"); }, []);
+  useEffect(() => { if (app.session.isDemo && app.role !== "compliance_officer") void app.switchPersona({ role: "compliance_officer" }); }, []);
   useEffect(() => { const want = st.path; if (route.path !== want || (st.q && Object.entries(st.q).some(([k, v]) => route.query[k] !== v))) navigate(st.path, st.q); }, [i]);
   return (
     <div className="tour" role="dialog" aria-label="Guided demonstration">

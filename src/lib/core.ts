@@ -127,7 +127,12 @@ export function fmtTime(ts: number) {
   return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
 }
 export function isoDay(ts: number) { return new Date(ts).toISOString().slice(0, 10); }
-export function monthKey(ts: number) { return new Date(ts).toISOString().slice(0, 7); }
+const monthOfDay = new Map<number, string>(); // trends ask for the month of every record many times; a UTC day has one month
+export function monthKey(ts: number) {
+  const day = Math.floor(ts / 86_400_000); let m = monthOfDay.get(day);
+  if (m === undefined) { m = new Date(ts).toISOString().slice(0, 7); if (monthOfDay.size > 10_000) monthOfDay.clear(); monthOfDay.set(day, m); }
+  return m;
+}
 export function monthLabel(key: string) { const [y, m] = key.split("-"); return `${MONTHS[+m - 1]} ’${y.slice(2)}`; }
 
 export const fmtMoney = (n?: number | null) => n == null ? "—" : "$" + Math.round(n).toLocaleString("en-US");
@@ -163,8 +168,10 @@ export function normCdf(z: number) {
 }
 
 export function csvEscape(v: unknown) {
-  const s = v == null ? "" : String(v);
-  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  let s = v == null ? "" : String(v);
+  // Spreadsheets run text cells starting with these characters as formulas, and exports contain imported text.
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s) && !/^[+-]?\d+(\.\d+)?$/.test(s)) s = "'" + s;
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 export function toCsv(rows: Record<string, unknown>[], cols?: string[]) {
   if (!rows.length) return (cols || []).join(",") + "\n";

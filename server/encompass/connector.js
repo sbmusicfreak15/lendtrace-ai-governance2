@@ -1,12 +1,14 @@
 // Wires the connector's pure logic to the database, keys and the (mock or live) Encompass client.
 import { config, signingKeysFor } from "../config.js";
 import { withRole, withTenant } from "../db.js";
-import { decryptField, encryptField, mockSigningKey, pseudonymize } from "../keys.js";
+import { decryptField, encryptField, mockSigningKey, opaqueId, pseudonymize } from "../keys.js";
+import { background } from "../http.js";
 import { appendEvents, audit, rateLimit } from "../store.js";
 import { createClient } from "./client.js";
 import { mockFetch } from "./mock.js";
 import { mapLoanEvidence } from "./mapping.js";
 import { claimJobs, runJob } from "./worker.js";
+import { noteLedgerWrite } from "../evidence/anchor.js";
 
 export function encompassClient() {
   return config().encompass.mode === "mock" ? createClient({ fetchImpl: mockFetch }) : createClient();
@@ -63,6 +65,8 @@ export function workerDeps(client = encompassClient()) {
 
 // Drains due jobs within a time budget. Tenants are processed one at a time, each in its own RLS context.
 export async function runDueJobs({ tenant = null, maxJobs = 10, budgetMs = 8000 } = {}) {
+  // The deployment kill switch stops queued work too, not only new notifications.
+  if (!config().encompass.enabledByEnv) return [{ skipped: "connector disabled" }];
   const started = Date.now();
   const tenants = tenant ? [tenant] : await withRole("ingest", async (c) => (await c.query("SELECT t FROM lt.due_job_tenants() AS t")).rows.map((r) => r.t));
   const deps = workerDeps();
@@ -72,8 +76,13 @@ export async function runDueJobs({ tenant = null, maxJobs = 10, budgetMs = 8000 
     while (results.length < maxJobs && Date.now() - started < budgetMs) {
       const [job] = await withTenant("ingest", t, (c) => claimJobs(c, 1));
       if (!job) break;
-      results.push({ tenant: t, jobId: Number(job.id), ...(await runJob(job, deps)) });
+      results.push({ tenant: t, jobId: opaqueId(t, "job", job.id), ...(await runJob(job, deps)) });
     }
+    if (results.some((r) => r.tenant === t && r.newEvents > 0)) noteLedgerWrite(t);
+  }
+  // A new dead letter opens an alert at once, in the background, instead of waiting for the daily check.
+  for (const t of new Set(results.filter((r) => r.status === "dead").map((r) => r.tenant))) {
+    background(() => import("../ops/conditions.js").then((m) => m.checkDeadLetters(t)));
   }
   return results;
 }
@@ -87,7 +96,7 @@ export async function reconcile({ hours = 24, tenant: onlyTenant = null } = {}) 
   let missing = 0, known = 0, skipped = 0;
   for (const e of history) {
     const inst = await lookupInstance(e.instanceId);
-    if (!inst || inst.is_mock !== (cfg.mode === "mock")) { skipped++; continue; }
+    if (!inst || inst.is_mock !== (cfg.mode === "mock") || (cfg.mode === "live" && e.instanceId !== cfg.instanceId)) { skipped++; continue; }
     const tenant = inst.tenant_id;
     if (onlyTenant && tenant !== onlyTenant) { skipped++; continue; }
     if (!(await connectorEnabled(tenant))) { skipped++; continue; }

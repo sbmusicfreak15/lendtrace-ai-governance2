@@ -1,35 +1,30 @@
-import { fmtDate, fmtDateTime, fmtMoney, fmtPct, toCsv, DEMO_NOW, DAY, mean } from "../lib/core";
-import { PdfBuilder } from "./pdf";
+import { fmtDate, fmtDateTime, fmtMoney, fmtPct, toCsv, DATA_START, DEMO_NOW, DAY, mean } from "../lib/core";
+import { DocRecorder, renderDoc, type ReportDoc } from "./reportDoc";
+import { REPORTS, type ReportId } from "./reportList";
 import { INSTITUTIONS, empName, productLabel, branchName, systemName, vendorName, mvById, MODEL_VERSIONS, POLICIES, REASON_CODES, roleLabel } from "./reference";
-import { aaAnalysis, AA_LABEL, comparables, coverageSummary, dashboard, fairness, filterLoans, modelRisk, overrideAnalytics, readiness, decided, type Filters, GROUPS } from "./analytics";
+import { MIN_AGGREGATE_GROUP, aaAnalysis, aggregateSelectionIssue, AA_LABEL, comparables, coverageSummary, dashboard, fairness, filterLoans, modelRisk, overrideAnalytics, readiness, decided, type ControlledStat, type Filters, GROUPS } from "./analytics";
 import { reconstruct, BASIS_LABEL, draftResponse } from "./reconstruct";
-import type { Store } from "./store";
+import { approvalCounts } from "./approvals";
+import type { State, Store } from "./store";
+import { verifyOne } from "./verify";
 import { FINDING_LABEL, STAGES } from "./store";
-import type { Complaint, RoleId } from "./types";
+import { can } from "./permissions";
+import { scopeLoan } from "./scope";
+import type { Complaint, Loan, RoleId } from "./types";
 
-export const REPORTS = [
-  { id: "executive", title: "Executive AI Governance Report", desc: "KPIs, AI exposure, oversight and open risks for management." },
-  { id: "board", title: "Board of Directors AI Risk Report", desc: "Aggregate posture, top risks and remediation status (no borrower-level detail)." },
-  { id: "fair_lending", title: "Fair Lending Monitoring Report", desc: "Cohort comparisons at AI and final stages with controls and sample-size warnings." },
-  { id: "overrides", title: "Human Override Report", desc: "Override volumes, directions, documentation and reviewer outliers." },
-  { id: "inventory", title: "AI Inventory Report", desc: "Registered AI systems, risk tiers, approval status and validation." },
-  { id: "model", title: "Model Performance Report", desc: "Version comparison, stability indicators and simulated outcome metrics." },
-  { id: "exceptions", title: "Policy Exception Report", desc: "Approved exceptions by policy version, approver and product." },
-  { id: "complaints", title: "Complaint Investigation Report", desc: "Complaint pipeline, aging, findings and corrective actions." },
-  { id: "incidents", title: "Incident & Remediation Report", desc: "Incidents by severity, status and remediation history." },
-  { id: "vendors", title: "Vendor Due Diligence Report", desc: "Vendor documentation status, expirations and renewals." },
-  { id: "integrity", title: "Audit Coverage & Integrity Report", desc: "Coverage of expected events and hash-chain verification results." },
-  { id: "exam", title: "Examination Evidence Package", desc: "Readiness criteria, evidence inventory and open items for examiners." },
-] as const;
-export type ReportId = (typeof REPORTS)[number]["id"];
+export { REPORTS, type ReportId } from "./reportList";
 
-const meta = (st: Store, user: string, role: RoleId, classification = "Confidential — internal") => ({ generatedAt: fmtDateTime(Date.now()), generatedBy: `${empName(user)} (${roleLabel(role)})`, institution: INSTITUTIONS.find((i) => i.id === st.inst)?.name + " (synthetic)", classification });
+// Reports are computed on the server from its state as a list of layout steps (ReportDoc). The browser only draws them
+// as a PDF (renderDoc), so it never needs the records a report was computed from.
+
+const meta = (s: State, user: string, role: RoleId, classification = "Confidential — internal") => ({ generatedAt: fmtDateTime(Date.now()), generatedBy: `${empName(user)} (${roleLabel(role)})`, institution: INSTITUTIONS.find((i) => i.id === s.inst)?.name + " (synthetic)", classification });
 const filterText = (f: Filters) => [f.from ? `from ${fmtDate(f.from)}` : "", f.to ? `to ${fmtDate(f.to)}` : "", f.branch ? `branch ${branchName(f.branch)}` : "", f.product ? `product ${productLabel(f.product)}` : "", f.dept ? `dept ${f.dept}` : "", f.provider ? `provider ${vendorName(f.provider)}` : "", f.modelVersion ? `model ${mvById(f.modelVersion)?.version}` : ""].filter(Boolean).join(", ") || "all records";
 
-export async function evidencePackage(st: Store, c: Complaint, user: string, role: RoleId) {
-  const s = st.s; const l = c.loanId ? s.loanById.get(c.loanId) : undefined;
-  const b = await new PdfBuilder(`Investigation Evidence Package — ${c.id}`, `${c.source} • ${c.type} • Prepared for investigation; contains restricted information`, meta(st, user, role, "Restricted — Compliance")).init();
-  const rec = l ? reconstruct(s, l, (e) => st.verifyOne(e)) : null;
+/** s must hold the full event records of the complaint's application, and monitoring data for roles that may see it. */
+export function evidencePackageDoc(s: State, c: Complaint, user: string, role: RoleId): ReportDoc {
+  const l = c.loanId ? s.loanById.get(c.loanId) : undefined;
+  const b = new DocRecorder(`Investigation Evidence Package — ${c.id}`, `${c.source} • ${c.type} • Prepared for investigation; contains restricted information`, meta(s, user, role, "Restricted — Compliance"));
+  const rec = l ? reconstruct(s, l, verifyOne) : null;
   b.h1("1. Executive case summary");
   b.kv([["Complaint", c.id], ["Source", c.source], ["Type", c.type], ["Received", fmtDateTime(c.receivedAt)], ["Response deadline", fmtDate(c.dueAt) + " (configurable rule)"], ["Investigator", empName(c.investigator)], ["Priority", c.priority], ["Stage", `${c.stage}/9 — ${STAGES[c.stage - 1]}`], ["Legal hold", c.legalHold ? "Applied — deletion suspended for linked records" : "Not applied"], ["Application", c.loanId ?? "None linked"]]);
   if (rec) b.callout(rec.summary, rec.missing.length || rec.integrity.failed.length ? "warn" : "info");
@@ -37,7 +32,7 @@ export async function evidencePackage(st: Store, c: Complaint, user: string, rol
   if (l && rec) {
     b.h1("3. Chronological decision history");
     const evs = (s.eventsByLoan.get(l.id) || []).slice().sort((a, b2) => a.at - b2.at);
-    b.table(["Time", "Event", "Actor", "Detail", "Provenance", "Integrity"], evs.map((e) => [fmtDateTime(e.at), e.type.replace(/_/g, " "), e.actor.startsWith("EMP") ? empName(e.actor) : e.actor, e.summary, e.provenance.replace(/_/g, " "), st.verifyOne(e) ? "Verified" : "FAILED"]), [14, 13, 13, 38, 10, 9], { highlight: (r) => (r[5] === "FAILED" ? "danger" : null) });
+    b.table(["Time", "Event", "Actor", "Detail", "Provenance", "Integrity"], evs.map((e) => [fmtDateTime(e.at), e.type.replace(/_/g, " "), e.actor.startsWith("EMP") ? empName(e.actor) : e.actor, e.summary, e.provenance.replace(/_/g, " "), verifyOne(e) ? "Verified" : "FAILED"]), [14, 13, 13, 38, 10, 9], { highlight: (r) => (r[5] === "FAILED" ? "danger" : null) });
     for (const sec of rec.sections) {
       const num = { "AI recommendation (historical)": "4", "Human intervention": "5", "Policy in effect": "6", "Adverse action notice": "7" }[sec.title];
       b.h1(`${num ? num + ". " : ""}${sec.title === "Policy in effect" ? "Relevant policy versions" : sec.title === "AI recommendation (historical)" ? "Recorded AI recommendations" : sec.title === "Human intervention" ? "Human intervention history" : sec.title === "Adverse action notice" ? "Adverse action documentation" : sec.title}`);
@@ -66,16 +61,31 @@ export async function evidencePackage(st: Store, c: Complaint, user: string, rol
   b.h2("Stage history"); b.table(["Stage", "Date", "By", "Note"], c.stages.map((x) => [`${x.stage}. ${STAGES[x.stage - 1]}`, fmtDateTime(x.at), empName(x.by), x.note]), [28, 20, 17, 35]);
   if (c.responseDraft) { b.h2("Draft response (requires human approval)"); b.para(c.responseDraft.text, { size: 8.5 }); b.para(c.responseDraft.approvedBy ? `Approved by ${empName(c.responseDraft.approvedBy)} on ${fmtDateTime(c.responseDraft.approvedAt)}` : "Not yet approved."); }
   b.h1("14. Report generation"); b.kv([["Generated", fmtDateTime(Date.now())], ["Requested by", `${empName(user)} (${roleLabel(role)})`], ["Redaction", "Monitoring data shown only to authorized compliance/audit roles"], ["Source", "LendTrace demo workspace — synthetic data"]]);
-  return b.save();
+  return b.doc();
 }
 
-export async function buildReport(st: Store, id: ReportId, f: Filters, user: string, role: RoleId) {
-  const s = st.s; const th = s.thresholds; const def = REPORTS.find((r) => r.id === id)!;
-  const b = await new PdfBuilder(def.title, `Scope: ${filterText(f)} • ${def.desc}`, meta(st, user, role, id === "board" || id === "executive" ? "Confidential — management" : "Confidential — internal")).init();
+const ctl = (c?: ControlledStat): [string, string] => { const f = (v: number) => (v * 100).toFixed(1); return !c || !isFinite(c.diff) ? ["—", "—"] : [isFinite(c.lo) ? `${f(c.diff)} (${f(c.lo)} to ${f(c.hi)})` : f(c.diff), c.p == null ? "—" : c.p < 0.001 ? "<0.001" : c.p.toFixed(3)]; };
+
+/** Roles without loan-level monitoring data must not learn one applicant's group from a narrow selection. */
+export const MIN_REPORT_GROUP = MIN_AGGREGATE_GROUP;
+/** Why a role without loan-level monitoring data may not have this selection: the same rules as the Fair Lending page. */
+function selectionIssue(s: State, f: Filters, product: string, role: RoleId): string | null {
+  if (can(role, "view_protected")) return null;
+  if (f.dept || f.provider || f.modelVersion) return "Your role can filter this report by product or by branch only.";
+  const day = (t?: number) => (t == null ? undefined : new Date(t).toISOString().slice(0, 10));
+  const from = f.from != null && f.from <= DATA_START ? undefined : day(f.from), to = f.to != null && f.to >= DEMO_NOW ? undefined : day(f.to);
+  return aggregateSelectionIssue(s, { product, branch: f.branch, from, to }, "cohort", "approval");
+}
+const tooSmall = (loans: Loan[], role: RoleId) => !can(role, "view_protected") && GROUPS.cohort.concat("Not provided").some((g) => { const n = loans.filter((l) => decided(l) && l.mon.cohort === g).length; return n > 0 && n < MIN_REPORT_GROUP; });
+
+/** s: the state as the role may see it (scopeState), with monitoring data for the fair lending report. user: name or id shown as "requested by". */
+export function buildReportDoc(s: State, id: ReportId, f: Filters, user: string, role: RoleId): ReportDoc {
+  const th = s.thresholds; const def = REPORTS.find((r) => r.id === id)!;
+  const b = new DocRecorder(def.title, `Scope: ${filterText(f)} • ${def.desc}`, meta(s, user, role, id === "board" || id === "executive" ? "Confidential — management" : "Confidential — internal"));
   const loans = filterLoans(s.loans, f);
   const d = dashboard(s, f);
   const k = d.kpi;
-  const kpiRows: [string, unknown][] = [["Monitored AI interactions", k.interactions.toLocaleString()], ["Applications (AI-assisted)", `${k.apps.toLocaleString()} (${fmtPct(k.aiPct)} AI-assisted)`], ["AI recommendations", `Approve ${k.aiRec.approve} • Decline ${k.aiRec.decline} • Refer ${k.aiRec.refer}`], ["Final decisions", `Approved ${k.final.approved} • Counteroffer ${k.final.counteroffer} • Declined ${k.final.declined} • Withdrawn ${k.final.withdrawn}`], ["Approval / denial rate", `${fmtPct(k.approvalRate)} / ${fmtPct(k.denialRate)}`], ["Directional human override rate", fmtPct(k.overrideRate)], ["Open fair lending review signals", k.fairOpen], ["Open complaint investigations", k.openInvestigations], ["Policy exceptions", k.exceptions], ["Unresolved model risk alerts", k.modelAlerts], ["Missing expected audit records", k.missing], ["Audit coverage", fmtPct(k.coverage, 2)], ["Avg. complaint investigation time (closed)", isFinite(k.avgInvestigationDays) ? k.avgInvestigationDays.toFixed(1) + " days" : "—"]];
+  const kpiRows: [string, unknown][] = [["Monitored AI interactions", k.interactions.toLocaleString()], ["Applications (AI-assisted)", `${k.apps.toLocaleString()} (${fmtPct(k.aiPct)} AI-assisted)`], ["AI recommendations", `Approve ${k.aiRec.approve} • Decline ${k.aiRec.decline} • Refer ${k.aiRec.refer}`], ["Final decisions", `Approved ${k.final.approved} • Counteroffer ${k.final.counteroffer} • Declined ${k.final.declined} • Withdrawn ${k.final.withdrawn}`], ["Approval / denial rate", `${fmtPct(k.approvalRate)} / ${fmtPct(k.denialRate)}`], ["Directional human override rate", fmtPct(k.overrideRate)], ["Open fair lending review signals (institution-wide)", k.fairOpen], ["Open complaint investigations (institution-wide)", k.openInvestigations], ["Policy exceptions", k.exceptions], ["Unresolved model risk alerts (institution-wide)", k.modelAlerts], ["Missing expected audit records", k.missing], ["Audit coverage", fmtPct(k.coverage, 2)], ["Avg. complaint investigation time (closed)", isFinite(k.avgInvestigationDays) ? k.avgInvestigationDays.toFixed(1) + " days" : "—"]];
   const r = readiness(s, th);
   switch (id) {
     case "executive": case "board": {
@@ -88,14 +98,16 @@ export async function buildReport(st: Store, id: ReportId, f: Filters, user: str
       break;
     }
     case "fair_lending": {
-      b.callout("Descriptive statistics and stratified comparisons only. Disparities are review signals requiring qualified human review; they are not determinations of unlawful discrimination. Monitoring data is synthetic and restricted.", "warn");
+      b.callout("Descriptive statistics and stratified comparisons only. Disparities are review signals requiring qualified human review; they do not show why a difference exists or whether it is lawful. After-controls figures compare applications with the same product, score band and DTI band. p-values are not adjusted for multiple comparisons. Monitoring data is synthetic and restricted.", "warn");
       for (const product of f.product ? [f.product] : ["auto", "personal", "card", "heloc", "mortgage"]) {
         const pl = loans.filter((l) => l.product === product);
         b.h1(productLabel(product));
+        const issue = selectionIssue(s, f, product, role); if (issue) { b.para(`Not shown: ${issue}`); continue; }
+        if (tooSmall(pl, role)) { b.para(`Not shown: this selection has a group of fewer than ${MIN_REPORT_GROUP} applications, which could reveal an individual's monitoring data. Widen the filters.`); continue; }
         for (const stage of ["ai", "final"] as const) {
           const fr = fairness(s, { loans: pl, attr: "cohort", metric: "approval", stage, control: "product_score_dti", th });
           b.h2(`${stage === "ai" ? "AI recommendation" : "Final decision"} approval rate by cohort (reference ${fr.ref})`);
-          b.table(["Group", "n", "Approval", "Diff (pp)", "Ratio", "p-value", "Controlled diff (pp)", "Classification"], fr.groups.map((g) => [g.group, g.n, fmtPct(g.value), g.group === fr.ref ? "—" : (g.diff * 100).toFixed(1), g.ratio?.toFixed(2) ?? "—", g.p == null ? "—" : g.p < 0.001 ? "<0.001" : g.p.toFixed(3), fr.controlled.find((c) => c.group === g.group) ? (fr.controlled.find((c) => c.group === g.group)!.diff * 100).toFixed(1) : "—", g.classification === "reference" ? "Reference" : g.classification === "none" ? "No signal" : FINDING_LABEL[g.classification]]), [12, 8, 10, 10, 8, 10, 14, 28], { highlight: (row) => (String(row[7]).startsWith("Potential") ? "warn" : null) });
+          b.table(["Group", "n", "Approval", "Diff (pp)", "Ratio", "p-value", "After controls (pp, 95% CI)", "p", "Classification"], fr.groups.map((g) => [g.group, g.n, fmtPct(g.value), g.group === fr.ref ? "—" : (g.diff * 100).toFixed(1), g.ratio?.toFixed(2) ?? "—", g.p == null ? "—" : g.p < 0.001 ? "<0.001" : g.p.toFixed(3), ...ctl(fr.controlled.find((c) => c.group === g.group)), g.classification === "reference" ? "Reference" : g.classification === "none" ? "No signal" : FINDING_LABEL[g.classification]]), [12, 7, 9, 9, 7, 8, 19, 7, 22], { highlight: (row) => (String(row[8]).startsWith("Potential") ? "warn" : null) });
           b.para(`Monitoring info not provided: ${fmtPct(fr.missingPct)} of ${fr.total} decided applications. Small-sample threshold: n < ${th.minSample}.`, { size: 8 });
         }
       }
@@ -103,6 +115,8 @@ export async function buildReport(st: Store, id: ReportId, f: Filters, user: str
     }
     case "overrides": {
       const oa = overrideAnalytics(s, loans, th);
+      const second = approvalCounts(s, Date.now());
+      b.h1("Second approvals"); b.table(["Status", "Proposals"], [["Waiting for the second approver (still pending)", second.open], ["Confirmed", second.confirmed], ["Confirmed, both steps in the same demo visit", second.sameVisit], ["Declined", second.declined], ["Withdrawn", second.withdrawn], ["Expired", second.expired]]);
       b.h1("Override volume by type"); b.table(["Type", "Count", "Insufficient documentation", "Beyond authority"], Object.entries(oa.kinds).map(([kk, v]) => [kk.replace(/_/g, " "), v.length, v.filter((o) => o.documentation !== "sufficient").length, v.filter((o) => !o.withinAuthority).length]));
       b.h1("Reviewer comparison"); b.table(["Reviewer", "Branch", "Queue", "AI approvals", "Approve→decline", "Rate", "Decline→approve", "Flag"], oa.rows.map((x) => [x.emp.name, branchName(x.emp.branch), x.queue, x.aiApprovals, x.a2d, fmtPct(x.a2dRate), x.d2a, x.flagged ? x.reason : ""]), [14, 10, 7, 9, 10, 8, 10, 32], { highlight: (row) => (row[7] ? "warn" : null) });
       b.para(`Peer median approve→decline rate ${fmtPct(oa.medA2d)}. An unusual override rate is a reason to review documentation; it is not by itself evidence of discrimination.`);
@@ -149,7 +163,7 @@ export async function buildReport(st: Store, id: ReportId, f: Filters, user: str
       const cov = coverageSummary(s, loans); const v = s.lastVerification;
       b.h1("Audit coverage"); b.kv([["Expected decision events", cov.expected], ["Captured", cov.captured], ["Missing", cov.missing], ["Late (>24h ingestion lag)", cov.late], ["Manually attested", cov.attested], ["Coverage", fmtPct(cov.pct, 2)]]);
       b.h2("Missing expected events (first 60)"); b.table(["Application", "Missing event"], cov.gaps.slice(0, 60).map((g) => [g.loanId, g.type.replace(/_/g, " ")]));
-      b.h1("Hash-chain verification"); b.kv(v ? [["Last run", fmtDateTime(v.at)], ["Run by", empName(v.by)], ["Records checked", v.checked], ["Failures", v.failures.length], ["Head hash", v.headHash]] : [["Status", "Verification has not been run in this session. Run it from the AI Activity Ledger."]]);
+      b.h1("Hash-chain verification"); b.kv(v ? [["Last run", fmtDateTime(v.at)], ["Run by", empName(v.by)], ["Demo history records checked", v.checked], ["Failures", v.failures.length], ["Demo history head hash", v.headHash], ...(v.database ? [["Database ledger records checked", v.database.checked], ["Database ledger chain", v.database.ok ? "Intact" : "BROKEN"], ["Database ledger head hash", v.database.headHash]] as [string, unknown][] : [])] : [["Status", "Verification has not been run in this workspace yet. Run it from the AI Activity Ledger."]]);
       if (v?.failures.length) b.table(["Event", "Seq", "Failure", "Application"], v.failures.map((x) => [x.id, x.seq, x.kind.replace(/_/g, " "), x.loanId ?? "—"]));
       b.callout("Prototype integrity is application-level (tamper-evident hash chain). It is not immutable storage. Production would add write-once storage, external hash anchoring and independent key management.", "warn");
       break;
@@ -163,18 +177,26 @@ export async function buildReport(st: Store, id: ReportId, f: Filters, user: str
       break;
     }
   }
-  return b.save();
+  return b.doc();
 }
 
+/** Compute and draw in one step (domain tests). */
+export const evidencePackage = (st: Store, c: Complaint, user: string, role: RoleId) => renderDoc(evidencePackageDoc(st.s, c, user, role));
+export const buildReport = async (st: Store, id: ReportId, f: Filters, user: string, role: RoleId) => renderDoc(buildReportDoc(st.s, id, f, user, role));
+
 // ---------------- CSV ----------------
-export function reportCsv(st: Store, id: ReportId, f: Filters, canProtected: boolean) {
-  const s = st.s; const loans = filterLoans(s.loans, f); const th = s.thresholds;
+const afterControls = (c?: ControlledStat) => { const f = (v?: number) => (v != null && isFinite(v) ? (v * 100).toFixed(2) : ""); return { controlled_diff_pp: f(c?.diff), controlled_lo_pp: f(c?.lo), controlled_hi_pp: f(c?.hi), controlled_p_value: c?.p?.toFixed(4) ?? "" }; };
+export function reportCsv(s: State, id: ReportId, f: Filters, role: RoleId) {
+  const loans = filterLoans(s.loans, f); const th = s.thresholds;
   switch (id) {
     case "fair_lending": {
       const rows: Record<string, unknown>[] = [];
       for (const product of ["auto", "personal", "card", "heloc", "mortgage"]) for (const stage of ["ai", "final"] as const) {
+        const issue = selectionIssue(s, f, product, role) ?? (tooSmall(loans.filter((l) => l.product === product), role) ? "Too few applications in a group" : null);
+        // Say that figures are missing: an empty file would read as "nothing to report".
+        if (issue) { rows.push({ product, stage, group: "not shown", n: "", approval_rate: "", diff_pp: "", ratio: "", p_value: "", ...afterControls(undefined), small_sample: "", classification: issue }); continue; }
         const fr = fairness(s, { loans: loans.filter((l) => l.product === product), attr: "cohort", metric: "approval", stage, control: "product_score_dti", th });
-        for (const g of fr.groups) rows.push({ product, stage, group: g.group, n: g.n, approval_rate: g.value.toFixed(4), diff_pp: (g.diff * 100).toFixed(2), ratio: g.ratio?.toFixed(3) ?? "", p_value: g.p?.toFixed(4) ?? "", small_sample: g.small, classification: g.classification });
+        for (const g of fr.groups) rows.push({ product, stage, group: g.group, n: g.n, approval_rate: g.value.toFixed(4), diff_pp: (g.diff * 100).toFixed(2), ratio: g.ratio?.toFixed(3) ?? "", p_value: g.p?.toFixed(4) ?? "", ...afterControls(fr.controlled.find((c) => c.group === g.group)), small_sample: g.small, classification: g.classification });
       }
       return toCsv(rows);
     }
@@ -186,7 +208,8 @@ export function reportCsv(st: Store, id: ReportId, f: Filters, canProtected: boo
     case "vendors": return toCsv(s.vendors.map((v) => ({ id: v.id, name: v.name, criticality: v.criticality, due_diligence: v.dueDiligence, controls_report: v.socReport, report_expires: fmtDate(v.socReportExpires), security: v.securityAssessment, renewal: fmtDate(v.contractRenewal) })));
     case "integrity": return toCsv(coverageSummary(s, loans).gaps.map((g) => ({ loan: g.loanId, missing_event: g.type })));
     case "model": return toCsv(["AIS-001", "AIS-002"].flatMap((sys) => modelRisk(s, sys, th).rows.map((x) => ({ system: sys, version: x.mv.version, n: x.n, ai_approve: x.approve.toFixed(4), override: isFinite(x.override) ? x.override.toFixed(4) : "", psi_credit: x.psiCredit?.toFixed(4) ?? "", auc: x.auc?.toFixed(4) ?? "" }))));
-    default: return loansCsv(loans, canProtected);
+    // Loan rows without monitoring data, for every role.
+    default: return loansCsv(loans.map((l) => scopeLoan(l, role)), false);
   }
 }
 

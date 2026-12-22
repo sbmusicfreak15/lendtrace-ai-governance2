@@ -121,26 +121,32 @@ export function A({ to, q, children, className }: { to: string; q?: Record<strin
 
 // ---------------- table ----------------
 export interface Col<T> { key: string; label: ReactNode; render?: (r: T) => ReactNode; sort?: (r: T) => number | string; width?: string; align?: "right" | "center"; className?: string }
-export function Table<T>({ rows, cols, onRow, pageSize = 25, empty, initialSort, rowKey, rowClass, dense }: { rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; pageSize?: number; empty?: ReactNode; initialSort?: { key: string; dir: 1 | -1 }; rowKey: (r: T) => string; rowClass?: (r: T) => string | undefined; dense?: boolean }) {
-  const [sort, setSort] = useState(initialSort);
-  const [page, setPage] = useState(0);
-  useEffect(() => setPage(0), [rows.length]);
+/** Sorting and paging done by the server: rows is one page, already in order. */
+export interface ServerPaging { total: number; page: number; pageSize: number; sort: { key: string; dir: 1 | -1 }; onChange: (next: { page: number; sort: { key: string; dir: 1 | -1 } }) => void }
+export function Table<T>({ rows, cols, onRow, pageSize: ownPageSize = 25, empty, initialSort, rowKey, rowClass, dense, server }: { server?: ServerPaging; rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; pageSize?: number; empty?: ReactNode; initialSort?: { key: string; dir: 1 | -1 }; rowKey: (r: T) => string; rowClass?: (r: T) => string | undefined; dense?: boolean }) {
+  const [ownSort, setOwnSort] = useState(initialSort);
+  const [ownPage, setOwnPage] = useState(0);
+  const sort = server ? server.sort : ownSort, page = server ? server.page : ownPage, pageSize = server ? server.pageSize : ownPageSize;
+  const setPage = (n: number) => (server ? server.onChange({ page: n, sort: server.sort }) : setOwnPage(n));
+  const setSort = (next: { key: string; dir: 1 | -1 }) => (server ? server.onChange({ page: 0, sort: next }) : setOwnSort(next));
+  useEffect(() => setOwnPage(0), [rows.length]);
   const sorted = useMemo(() => {
-    if (!sort) return rows; const c = cols.find((x) => x.key === sort.key); if (!c?.sort) return rows;
+    if (server || !sort) return rows; const c = cols.find((x) => x.key === sort.key); if (!c?.sort) return rows;
     return [...rows].sort((a, b) => { const x = c.sort!(a), y = c.sort!(b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir; });
-  }, [rows, sort, cols]);
-  const pages = Math.max(1, Math.ceil(sorted.length / pageSize));
-  const view = sorted.slice(page * pageSize, page * pageSize + pageSize);
+  }, [rows, sort, cols, !!server]);
+  const total = server ? server.total : sorted.length;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const view = server ? sorted : sorted.slice(page * pageSize, page * pageSize + pageSize);
   if (!rows.length) return <>{empty ?? <Empty title="No matching records">Try widening the filters or date range.</Empty>}</>;
   return (
     <div className="tbl-wrap">
       <div className="tbl-scroll">
         <table className={cx("tbl", dense && "tbl-dense")}>
-          <thead><tr>{cols.map((c) => <th key={c.key} style={{ width: c.width, textAlign: c.align }} className={cx(c.sort && "sortable", c.className)} onClick={() => c.sort && setSort((s) => ({ key: c.key, dir: s?.key === c.key ? (s.dir === 1 ? -1 : 1) : -1 }))} aria-sort={sort?.key === c.key ? (sort.dir === 1 ? "ascending" : "descending") : undefined}>{c.label}{sort?.key === c.key && <span className="sort-i">{sort.dir === 1 ? "▲" : "▼"}</span>}</th>)}</tr></thead>
+          <thead><tr>{cols.map((c) => <th key={c.key} style={{ width: c.width, textAlign: c.align }} className={cx(c.sort && "sortable", c.className)} onClick={() => c.sort && setSort({ key: c.key, dir: sort?.key === c.key ? (sort.dir === 1 ? -1 : 1) : -1 })} aria-sort={sort?.key === c.key ? (sort.dir === 1 ? "ascending" : "descending") : undefined}>{c.label}{sort?.key === c.key && <span className="sort-i">{sort.dir === 1 ? "▲" : "▼"}</span>}</th>)}</tr></thead>
           <tbody>{view.map((r) => <tr key={rowKey(r)} onClick={onRow ? () => onRow(r) : undefined} className={cx(onRow && "clickable", rowClass?.(r))} tabIndex={onRow ? 0 : undefined} onKeyDown={(e) => { if (onRow && e.key === "Enter") onRow(r); }}>{cols.map((c) => <td key={c.key} style={{ textAlign: c.align }} className={c.className}>{c.render ? c.render(r) : (r as any)[c.key]}</td>)}</tr>)}</tbody>
         </table>
       </div>
-      <div className="tbl-foot"><span className="muted sm">{sorted.length.toLocaleString()} record{sorted.length === 1 ? "" : "s"}{pages > 1 && ` • page ${page + 1} of ${pages}`}</span>{pages > 1 && <div className="row gap-s"><Btn size="sm" disabled={page === 0} onClick={() => setPage(0)}>«</Btn><Btn size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</Btn><Btn size="sm" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>Next</Btn><Btn size="sm" disabled={page >= pages - 1} onClick={() => setPage(pages - 1)}>»</Btn></div>}</div>
+      <div className="tbl-foot"><span className="muted sm">{total.toLocaleString()} record{total === 1 ? "" : "s"}{pages > 1 && ` • page ${page + 1} of ${pages}`}</span>{pages > 1 && <div className="row gap-s"><Btn size="sm" disabled={page === 0} onClick={() => setPage(0)}>«</Btn><Btn size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</Btn><Btn size="sm" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>Next</Btn><Btn size="sm" disabled={page >= pages - 1} onClick={() => setPage(pages - 1)}>»</Btn></div>}</div>
     </div>
   );
 }

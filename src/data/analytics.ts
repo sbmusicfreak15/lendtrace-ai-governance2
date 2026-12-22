@@ -1,7 +1,8 @@
-// Deterministic analytics. Descriptive statistics and simple controlled comparisons only.
+// Deterministic analytics: descriptive statistics and stratified comparisons. Regression lives in src/data/stats.
 // Nothing here makes a legal determination; outputs are review signals for qualified personnel.
 
-import { DAY, DEMO_NOW, mean, median, monthKey, normCdf, sum, groupBy } from "../lib/core";
+import { DATA_START, DAY, DEMO_NOW, mean, median, monthKey, normCdf, sum, groupBy } from "../lib/core";
+import { fitOlsHc3 } from "./stats/regression";
 import { AI_SYSTEMS, EMPLOYEES, MODEL_VERSIONS, REASON_CODES, VENDORS, productDept } from "./reference";
 import type { State } from "./store";
 import type { AIEvent, Alert, Loan, MonitoringInfo, Thresholds, FindingClass } from "./types";
@@ -27,7 +28,7 @@ export type CoverageStatus = "captured" | "missing" | "late" | "manually_atteste
 export interface CoverageItem { type: string; label: string; status: CoverageStatus; eventId?: string; note?: string }
 const EXPECT_LABEL: Record<string, string> = { application_received: "Application received (LOS)", ai_model_execution: "AI model execution record", policy_evaluation: "Policy evaluation", human_review: "Human review / override record", final_decision: "Final decision", adverse_action_notice: "Adverse action notice" };
 
-export function loanCoverage(l: Loan, evs: AIEvent[]): CoverageItem[] {
+export function loanCoverage(l: Loan, evs: AIEvent[], noticeDays = 30): CoverageItem[] {
   const out: CoverageItem[] = [];
   const find = (t: string | string[]) => evs.find((e) => (Array.isArray(t) ? t.includes(e.type) : e.type === t));
   const add = (type: string, expected: boolean, types?: string[], pendingOk = false) => {
@@ -45,7 +46,7 @@ export function loanCoverage(l: Loan, evs: AIEvent[]): CoverageItem[] {
   const needsNotice = l.final === "declined" || l.final === "counteroffer";
   const notice = find("adverse_action_notice");
   const clock = l.finalAt > DEMO_NOW ? Date.now() : DEMO_NOW;
-  if (needsNotice && !notice && (clock - l.finalAt) / DAY <= 30) out.push({ type: "adverse_action_notice", label: EXPECT_LABEL.adverse_action_notice, status: "pending", note: "Within configured notice window" });
+  if (needsNotice && !notice && (clock - l.finalAt) / DAY <= noticeDays) out.push({ type: "adverse_action_notice", label: EXPECT_LABEL.adverse_action_notice, status: "pending", note: "Within configured notice window" });
   else add("adverse_action_notice", needsNotice);
   return out;
 }
@@ -55,7 +56,7 @@ export function coverageSummary(s: State, loans: Loan[]) {
   const gaps: { loanId: string; type: string }[] = [];
   const byMonth: Record<string, { e: number; c: number }> = {};
   for (const l of loans) {
-    const items = loanCoverage(l, s.eventsByLoan.get(l.id) || []);
+    const items = loanCoverage(l, s.eventsByLoan.get(l.id) || [], s.thresholds.aaNoticeDays);
     const mk = monthKey(l.appAt); const m = (byMonth[mk] ||= { e: 0, c: 0 });
     for (const it of items) {
       if (it.status === "not_applicable" || it.status === "pending") continue;
@@ -70,14 +71,18 @@ export function coverageSummary(s: State, loans: Loan[]) {
 // ---------------- dashboard ----------------
 export function dashboard(s: State, f: Filters) {
   const loans = filterLoans(s.loans, f);
-  const evs = filterEvents(s.events, f).filter((e) => !f.provider || e.provider === VENDORS.find((v) => v.id === f.provider)?.name).filter((e) => !f.modelVersion || e.modelVersion === MODEL_VERSIONS.find((m) => m.id === f.modelVersion)?.version);
+  // Events without an application (assistants, model updates) belong to no product, so a product filter leaves them out.
+  const evs = filterEvents(s.events, f).filter((e) => !f.product || (!!e.loanId && s.loanById.get(e.loanId)?.product === f.product)).filter((e) => !f.provider || e.provider === VENDORS.find((v) => v.id === f.provider)?.name).filter((e) => !f.modelVersion || e.modelVersion === MODEL_VERSIONS.find((m) => m.id === f.modelVersion)?.version);
   const aiEvents = evs.filter((e) => e.systemId && ["ai_model_execution", "document_analysis", "automated_recommendation", "compliance_ai_interaction"].includes(e.type));
   const dec = loans.filter(decided);
   const aiAssisted = loans.filter((l) => !!l.aiSystemId);
   const loanSet = new Set(loans.map((l) => l.id));
   const ovs = s.overrides.filter((o) => loanSet.has(o.loanId));
   const dirOv = s.overrides.filter((o) => DIRECTIONAL.has(o.kind) && loanSet.has(o.loanId));
-  const aiDirectional = dec.filter((l) => l.aiRec !== "refer").length;
+  // Override rate = share of decided approve/decline recommendations that were overridden. The numerator counts only
+  // applications in the denominator, and monthly rates follow the application month on both sides.
+  const overridden = new Set(dirOv.map((o) => o.loanId));
+  const ovRate = (ls: Loan[]) => { const base = ls.filter((l) => l.aiRec !== "refer"); return base.length ? base.filter((l) => overridden.has(l.id)).length / base.length : 0; };
   const exceptions = loans.filter((l) => l.exception).length;
   const cov = coverageSummary(s, loans);
   const openC = s.complaints.filter((c) => c.status === "open");
@@ -86,8 +91,7 @@ export function dashboard(s: State, f: Filters) {
   const series = months.map((m) => {
     const ml = loans.filter((l) => monthKey(l.appAt) === m); const md = ml.filter(decided);
     const me = aiEvents.filter((e) => monthKey(e.at) === m);
-    const mo = s.overrides.filter((o) => DIRECTIONAL.has(o.kind) && monthKey(o.at) === m && loanSet.has(o.loanId));
-    return { month: m, apps: ml.length, aiEvents: me.length, approvals: md.filter(isApproved).length, denials: md.filter((l) => l.final === "declined").length, approvalRate: md.length ? md.filter(isApproved).length / md.length : 0, overrideRate: md.filter((l) => l.aiRec !== "refer").length ? mo.length / md.filter((l) => l.aiRec !== "refer").length : 0, coverage: cov.byMonth.find((x) => x.month === m)?.pct ?? 1 };
+    return { month: m, apps: ml.length, aiEvents: me.length, approvals: md.filter(isApproved).length, denials: md.filter((l) => l.final === "declined").length, approvalRate: md.length ? md.filter(isApproved).length / md.length : 0, overrideRate: ovRate(md), coverage: cov.byMonth.find((x) => x.month === m)?.pct ?? 1 };
   });
   const byDept = Object.entries(groupBy(aiEvents, (e) => e.department)).map(([k, v]) => ({ label: k, value: v.length })).sort((a, b) => b.value - a.value);
   const fairOpen = s.alerts.filter((a) => a.category === "fair_lending" && a.status !== "closed");
@@ -96,8 +100,8 @@ export function dashboard(s: State, f: Filters) {
   const sev = (["critical", "high", "medium", "low"] as const).map((sv) => ({ label: sv, complaints: openC.filter((c) => (c.priority === "urgent" ? "critical" : c.priority) === sv).length, incidents: s.incidents.filter((i) => i.status !== "closed" && i.severity === sv).length }));
   const perf = MODEL_VERSIONS.filter((m) => m.systemId === "AIS-001").map((mv) => {
     const ml = dec.filter((l) => l.modelVersionId === mv.id);
-    const auc = aucFor(ml); const mset = new Set(ml.map((l) => l.id));
-    return { label: "v" + mv.version, approval: ml.length ? ml.filter((l) => l.aiRec === "approve").length / ml.length : 0, override: ml.filter((l) => l.aiRec !== "refer").length ? dirOv.filter((o) => mset.has(o.loanId)).length / ml.filter((l) => l.aiRec !== "refer").length : 0, auc, n: ml.length };
+    const auc = aucFor(ml);
+    return { label: "v" + mv.version, approval: ml.length ? ml.filter((l) => l.aiRec === "approve").length / ml.length : 0, override: ovRate(ml), auc, n: ml.length };
   });
   return {
     loans, dec,
@@ -106,7 +110,7 @@ export function dashboard(s: State, f: Filters) {
       aiRec: { approve: dec.filter((l) => l.aiRec === "approve").length, decline: dec.filter((l) => l.aiRec === "decline").length, refer: dec.filter((l) => l.aiRec === "refer").length },
       final: { approved: dec.filter((l) => l.final === "approved").length, counteroffer: dec.filter((l) => l.final === "counteroffer").length, declined: dec.filter((l) => l.final === "declined").length, withdrawn: loans.filter((l) => l.final === "withdrawn").length, pending: loans.filter((l) => l.final === "pending").length },
       approvalRate: dec.length ? dec.filter(isApproved).length / dec.length : 0, denialRate: dec.length ? dec.filter((l) => l.final === "declined").length / dec.length : 0,
-      overrideRate: aiDirectional ? dirOv.length / aiDirectional : 0, overrides: ovs.length, directionalOverrides: dirOv.length,
+      overrideRate: ovRate(dec), overrides: ovs.length, directionalOverrides: dirOv.length,
       fairOpen: fairOpen.length, openInvestigations: openC.length, exceptions, modelAlerts: modelAlerts.length, missing: cov.missing, coverage: cov.pct,
       avgInvestigationDays: closedC.length ? mean(closedC.map((c) => (c.closedAt! - c.receivedAt) / DAY)) : NaN,
       riskCounts: risk,
@@ -121,7 +125,13 @@ export function aucFor(loans: Loan[]) {
   const pos = xs.filter((l) => l.defaulted12m), neg = xs.filter((l) => !l.defaulted12m);
   if (pos.length < 10 || neg.length < 10) return null;
   const all = xs.map((l) => ({ s: -(l.aiScore as number), y: l.defaulted12m ? 1 : 0 })).sort((a, b) => a.s - b.s);
-  let rankSum = 0; for (let i = 0; i < all.length; i++) if (all[i].y) rankSum += i + 1;
+  // Tied scores share their average rank; otherwise the result depends on the order records happen to be stored in.
+  let rankSum = 0;
+  for (let i = 0; i < all.length;) {
+    let j = i; while (j < all.length && all[j].s === all[i].s) j++;
+    for (let k = i; k < j; k++) if (all[k].y) rankSum += (i + 1 + j) / 2;
+    i = j;
+  }
   return (rankSum - (pos.length * (pos.length + 1)) / 2) / (pos.length * neg.length);
 }
 
@@ -160,6 +170,38 @@ function metricValue(l: Loan, m: Metric, stage: Stage, ovSet: Set<string>): numb
 
 export interface GroupStat { group: string; n: number; events: number; value: number; diff: number; ratio: number | null; p: number | null; small: boolean; classification: FindingClass | "reference" | "none"; sd?: number }
 
+export type ControlledVerdict = "insufficient" | "no_difference" | "favorable" | "small_difference" | "difference";
+export interface ControlledStat { group: string; diff: number; lo: number; hi: number; p: number | null; strata: number; n: number; refN: number; usedN: number; verdict: ControlledVerdict }
+/** Reading of a controlled comparison, using the same review thresholds as the main table. */
+export function controlledReading(c: ControlledStat, signalBefore: boolean) {
+  switch (c.verdict) {
+    case "insufficient": return "Too few comparable applications";
+    case "no_difference": return signalBefore ? "No statistical difference after controls; the signal in the table above is no longer distinguishable from chance" : "No statistical difference after controls";
+    case "favorable": return "Statistical difference after controls, in this group's favor";
+    case "small_difference": return "Statistical difference after controls, smaller than the review threshold";
+    case "difference": return "Statistical difference after controls, above the review threshold. For review";
+  }
+}
+
+/**
+ * Weighted mean of the within-stratum differences (group minus reference), weights n1*n2/(n1+n2), over strata with at
+ * least 3 applications on each side. This equals the group coefficient of a least-squares fit with one intercept per
+ * stratum, so the interval and p-value come from that fit with HC3 standard errors (src/data/stats).
+ */
+export function stratifiedDifference(strata: [number[], number[]][]) {
+  const used = strata.filter(([a, b]) => a.length >= 3 && b.length >= 3);
+  const n = sum(used.map(([a]) => a.length)), refN = sum(used.map(([, b]) => b.length));
+  const none = { diff: NaN, lo: NaN, hi: NaN, p: null as number | null, strata: used.length, n, refN, usedN: n + refN };
+  if (!used.length) return none;
+  const k = used.length + 1, X = { n: n + refN, k, a: new Float64Array((n + refN) * k) }, y = new Float64Array(n + refN); let i = 0;
+  used.forEach((st, h) => st.forEach((vals, side) => { for (const v of vals) { X.a[i * k + h] = 1; X.a[i * k + k - 1] = side === 0 ? 1 : 0; y[i++] = v; } }));
+  const f = fitOlsHc3(X, y); if (f.status !== "ok") return none;
+  const diff = f.coef[k - 1], se = f.se[k - 1];
+  // No variation inside any stratum: every outcome is identical, so there is no uncertainty to estimate from.
+  if (!(se > 1e-12)) return Math.abs(diff) < 1e-12 ? { ...none, diff: 0, p: 1 } : { ...none, diff };
+  return { ...none, diff, lo: diff - f.tCrit * se, hi: diff + f.tCrit * se, p: f.p[k - 1] };
+}
+
 function twoPropP(x1: number, n1: number, x2: number, n2: number) {
   if (!n1 || !n2) return null; const p = (x1 + x2) / (n1 + n2); const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
   if (se === 0) return 1; const z = (x1 / n1 - x2 / n2) / se; return 2 * (1 - normCdf(Math.abs(z)));
@@ -170,6 +212,40 @@ function welchP(a: number[], b: number[]) {
   const z = (mean(a) - mean(b)) / se; return 2 * (1 - normCdf(Math.abs(z)));
 }
 function variance(a: number[]) { const m = mean(a); return sum(a.map((x) => (x - m) ** 2)) / (a.length - 1); }
+
+/** Calendar quarters covered by the data: the reporting periods offered to roles limited to aggregates. */
+export const REPORTING_QUARTERS = (() => {
+  const out: { label: string; from: string; to: string }[] = []; const d = new Date(DATA_START); let y = d.getUTCFullYear(), q = Math.floor(d.getUTCMonth() / 3);
+  while (Date.UTC(y, q * 3, 1) <= DEMO_NOW) { out.push({ label: `${y} Q${q + 1}`, from: new Date(Date.UTC(y, q * 3, 1)).toISOString().slice(0, 10), to: new Date(Date.UTC(y, q * 3 + 3, 0)).toISOString().slice(0, 10) }); if (++q === 4) { q = 0; y++; } }
+  return out;
+})();
+
+/** Smallest count of applications a role limited to aggregates may see, or work out by subtraction. */
+export const MIN_AGGREGATE_GROUP = 5;
+/**
+ * Selections offered to roles that may see aggregates but not loan-level monitoring data. Null when allowed, else why not.
+ *
+ * A minimum group size on each query is not enough: two allowed selections that differ by one application give away that
+ * applicant's group by subtraction (tests/fixtures/privacy/overlap_demo.mjs). So these roles choose from one fixed table:
+ * by product or by branch (not both), in whole quarters or the whole period. A table is offered only if EVERY cell in it
+ * is safe, not just the selected one. Any sum or difference of selections is then made of cells that are safe by themselves.
+ * A cell is safe when each count by group and by outcome is zero or at least MIN_AGGREGATE_GROUP, and no outcome falls
+ * entirely in one group.
+ */
+export function aggregateSelectionIssue(s: State, p: { product?: string; branch?: string; from?: string; to?: string }, attr: Attr, metric: Metric, byQuarter = !!(p.from || p.to)): string | null {
+  if (p.product && p.branch) return "Your role can filter by product or by branch, not both. Combining them could single out an applicant.";
+  if ((p.from && !REPORTING_QUARTERS.some((q) => q.from === p.from)) || (p.to && !REPORTING_QUARTERS.some((q) => q.to === p.to))) return "Your role can use whole calendar quarters only. Comparing arbitrary dates could single out an applicant.";
+  const ovSet = new Set(s.overrides.filter((o) => DIRECTIONAL.has(o.kind)).map((o) => o.loanId)); const rate = METRICS.find((m) => m.id === metric)!.kind === "rate";
+  const cells = new Map<string, Map<string, number>>();
+  for (const l of s.loans) {
+    if (!decided(l)) continue; const d = new Date(l.appAt);
+    const cell = [p.product ? l.product : p.branch ? l.branch : "", byQuarter ? `${d.getUTCFullYear()}Q${Math.floor(d.getUTCMonth() / 3)}` : ""].join("|"), g = l.mon[attr];
+    const add = (part: string) => { const k = `${cell}|${part}`; const m = cells.get(k) ?? cells.set(k, new Map()).get(k)!; m.set(g, (m.get(g) ?? 0) + 1); };
+    add("all"); for (const stage of ["ai", "final"] as const) { const v = metricValue(l, metric, stage, ovSet); if (v != null) add(rate ? `${stage}:${v}` : stage); }
+  }
+  for (const m of cells.values()) if (m.size < 2 || [...m.values()].some((n) => n < MIN_AGGREGATE_GROUP)) return `At this level of detail some groups have fewer than ${MIN_AGGREGATE_GROUP} applications, which could reveal an individual's monitoring data. Remove the dates, or the product or branch filter, or ask a compliance officer.`;
+  return null;
+}
 
 export const GROUPS: Record<Attr, string[]> = { cohort: ["Cohort A", "Cohort B", "Cohort C"], ageBand: ["Under 40", "40–61", "62+"], sex: ["Female", "Male"] };
 export const REFERENCE: Record<Attr, string> = { cohort: "Cohort A", ageBand: "40–61", sex: "Male" };
@@ -191,7 +267,9 @@ export function fairness(s: State, opts: { loans: Loan[]; attr: Attr; metric: Me
       if (md.kind === "rate") { p = twoPropP(sum(v.map((x) => x.v)), n, sum(refVals.map((x) => x.v)), refVals.length); ratio = md.lowerIsWorse ? (refMean ? m / refMean : null) : (m ? refMean / m : null); }
       else { p = welchP(v.map((x) => x.v), refVals.map((x) => x.v)); ratio = refMean ? m / refMean : null; }
     }
-    const small = n < th.minSample || (md.kind === "rate" && (sum(v.map((x) => x.v)) < 5 || n - sum(v.map((x) => x.v)) < 5));
+    // Both sides of the comparison need enough records: a tiny reference group is as unreliable as a tiny group.
+    const thin = (xs: { v: number }[]) => { const hits = sum(xs.map((x) => x.v)); return xs.length < th.minSample || (md.kind === "rate" && (hits < 5 || xs.length - hits < 5)); };
+    const small = thin(v) || (g !== ref && thin(refVals));
     let cls: GroupStat["classification"] = g === ref ? "reference" : "none";
     if (g !== ref) {
       const adverse = md.kind === "rate" ? (ratio != null && ratio < th.airReview) || (Math.abs(m - refMean) >= th.ppReview && (md.lowerIsWorse ? m < refMean : m > refMean)) : (ratio != null && (md.lowerIsWorse ? ratio < 0.9 : ratio > 1.1));
@@ -201,24 +279,26 @@ export function fairness(s: State, opts: { loans: Loan[]; attr: Attr; metric: Me
     }
     return { group: g, n, events: md.kind === "rate" ? sum(v.map((x) => x.v)) : n, value: m, diff: m - refMean, ratio, p, small, classification: cls };
   });
-  // controlled comparison: Mantel–Haenszel-style weighted difference within strata of legitimate characteristics
-  let controlled: { group: string; diff: number; strata: number; usedN: number }[] = [];
+  // controlled comparison: difference within strata of legitimate characteristics, with an interval and a test
+  let controlled: ControlledStat[] = [];
   if (control !== "none") {
     const key = (l: Loan) => [control.includes("product") ? l.product : "", control.includes("score") ? scoreBand(l.score) : "", control.includes("dti") ? dtiBand(l.dti) : ""].join("|");
-    const strata = groupBy(base, key);
+    const strata = Object.entries(groupBy(base, key)).sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([, ls]) => ls);
     controlled = GROUPS[attr].filter((g) => g !== ref).map((g) => {
-      let wsum = 0, dsum = 0, cnt = 0, used = 0;
-      for (const ls of Object.values(strata)) {
-        const a = ls.filter((l) => l.mon[attr] === g).map((l) => metricValue(l, metric, stage, ovSet)).filter((x) => x != null) as number[];
-        const b = ls.filter((l) => l.mon[attr] === ref).map((l) => metricValue(l, metric, stage, ovSet)).filter((x) => x != null) as number[];
-        if (a.length < 3 || b.length < 3) continue;
-        const w = (a.length * b.length) / (a.length + b.length);
-        wsum += w; dsum += w * (mean(a) - mean(b)); cnt++; used += a.length + b.length;
-      }
-      return { group: g, diff: wsum ? dsum / wsum : NaN, strata: cnt, usedN: used };
+      const c = stratifiedDifference(strata.map((ls) => [g, ref].map((k) => ls.filter((l) => l.mon[attr] === k).map((l) => metricValue(l, metric, stage, ovSet)).filter((x) => x != null) as number[]) as [number[], number[]]));
+      const adverse = md.lowerIsWorse ? c.diff < 0 : c.diff > 0;
+      const large = md.kind === "rate" ? Math.abs(c.diff) >= th.ppReview : Math.abs(c.diff) > 0.1 * Math.abs(refMean);
+      const verdict: ControlledVerdict = !isFinite(c.diff) || c.p == null || Math.min(c.n, c.refN) < th.minSample ? "insufficient" : c.p >= th.pValue ? "no_difference" : !adverse ? "favorable" : large ? "difference" : "small_difference";
+      return { group: g, ...c, verdict };
     });
   }
   return { groups, controlled, ref, notProvided, total: base.length, missingPct: base.length ? notProvided / base.length : 0, metric: md };
+}
+
+/** How far apart two groups are at the AI stage and at the final decision, as distance of the ratio from 1. Describes; does not test. */
+export function gapChange(aiRatio: number | null | undefined, finalRatio: number | null | undefined): "narrower" | "wider" | "similar" | null {
+  if (aiRatio == null || finalRatio == null || !Number.isFinite(aiRatio) || !Number.isFinite(finalRatio)) return null;
+  const d = Math.abs(1 - finalRatio) - Math.abs(1 - aiRatio); return Math.abs(d) < 0.02 ? "similar" : d < 0 ? "narrower" : "wider";
 }
 
 export function fairnessTrend(s: State, loans: Loan[], attr: Attr, metric: Metric, stage: Stage) {
@@ -307,8 +387,8 @@ export function overrideAnalytics(s: State, loans: Loan[], th: Thresholds) {
 }
 
 // ---------------- adverse action ----------------
-export type AAIssue = "missing_notice" | "inconsistent_reason" | "unsupported_reason" | "missing_model_codes" | "ai_final_differ" | "late_notice" | "delivery_missing" | "pending_notice";
-export const AA_LABEL: Record<AAIssue, string> = { missing_notice: "Missing notice", inconsistent_reason: "Inconsistent reason", unsupported_reason: "Unsupported reason", missing_model_codes: "Missing model reason codes", ai_final_differ: "AI ≠ final decision", late_notice: "Potential timing issue", delivery_missing: "No delivery evidence", pending_notice: "Notice not yet issued" };
+export type AAIssue = "missing_notice" | "inconsistent_reason" | "unsupported_reason" | "missing_model_codes" | "ai_final_differ" | "late_notice" | "late_from_receipt" | "delivery_missing" | "pending_notice";
+export const AA_LABEL: Record<AAIssue, string> = { missing_notice: "Missing notice", inconsistent_reason: "Inconsistent reason", unsupported_reason: "Unsupported reason", missing_model_codes: "Missing model reason codes", ai_final_differ: "AI ≠ final decision", late_notice: "Late against decision date", late_from_receipt: "Over 30 days from receipt", delivery_missing: "No delivery evidence", pending_notice: "Notice not yet issued" };
 const CODE_BY_TEXT = Object.fromEntries(Object.entries(REASON_CODES).map(([k, v]) => [v, k]));
 
 export function reasonSupported(code: string, l: Loan) {
@@ -319,6 +399,20 @@ export function reasonSupported(code: string, l: Loan) {
     case "R07": return l.employmentYears < 1.5; case "R08": return (l.ltv ?? 0) > 80; case "R09": return (l.docAnalysis?.mismatchPct ?? 0) > 5; case "R10": return l.residenceYears < 2;
     default: return false;
   }
+}
+
+/**
+ * 12 CFR 1002.9(a)(1)(i): notice of approval, counteroffer or adverse action within 30 days after receiving a COMPLETED
+ * application. The records hold the date an application was received, not the date it became complete. Completion cannot
+ * come before receipt, so 30 days or less from receipt is also 30 days or less from completion; more than 30 days from
+ * receipt is only a prompt to look up the completion date.
+ */
+export const NOTICE_DAYS_FROM_COMPLETION = 30;
+/** Whole-portfolio view of time from receipt to decision, for approvals and pending applications as well as denials. */
+export function receiptTiming(loans: Loan[]) {
+  const over = (l: Loan, end: number) => (end - l.appAt) / DAY > NOTICE_DAYS_FROM_COMPLETION;
+  const now = (l: Loan) => (l.appAt > DEMO_NOW ? Date.now() : DEMO_NOW);
+  return { limit: NOTICE_DAYS_FROM_COMPLETION, decidedLate: loans.filter((l) => decided(l) && over(l, l.finalAt)).length, pendingLate: loans.filter((l) => l.final === "pending" && over(l, now(l))).length };
 }
 
 export function aaAnalysis(s: State, l: Loan, th: Thresholds) {
@@ -337,21 +431,28 @@ export function aaAnalysis(s: State, l: Loan, th: Thresholds) {
     if (notInFinal.length) issues.push({ issue: "inconsistent_reason", detail: `Notice cites ${notInFinal.map((c) => `"${REASON_CODES[c] ?? c}"`).join(", ")} which is not among recorded decision reasons (${finalCodes.map((c) => REASON_CODES[c]).join("; ") || "none recorded"})` });
     const unsupported = nCodes.filter((c) => !reasonSupported(c, l));
     if (unsupported.length) issues.push({ issue: "unsupported_reason", detail: `Application data does not support: ${unsupported.map((c) => `"${REASON_CODES[c] ?? c}"`).join(", ")}` });
-    if (notice.issuedAt && (notice.issuedAt - l.finalAt) / DAY > th.aaNoticeDays) issues.push({ issue: "late_notice", detail: `Issued ${Math.round((notice.issuedAt - l.finalAt) / DAY)} days after decision (configured rule: ${th.aaNoticeDays} days; institution must validate applicable timing and exceptions)` });
+    if (notice.issuedAt && (notice.issuedAt - l.finalAt) / DAY > th.aaNoticeDays) issues.push({ issue: "late_notice", detail: `Issued ${Math.round((notice.issuedAt - l.finalAt) / DAY)} days after the decision (institution rule: ${th.aaNoticeDays} days from decision)` });
     if (!notice.delivered) issues.push({ issue: "delivery_missing", detail: "No delivery documentation recorded" });
   }
+  const until = notice?.issuedAt ?? (notice ? null : l.finalAt > DEMO_NOW ? Date.now() : DEMO_NOW);
+  const fromReceipt = until == null ? null : (until - l.appAt) / DAY;
+  if (fromReceipt != null && fromReceipt > NOTICE_DAYS_FROM_COMPLETION) issues.push({ issue: "late_from_receipt", detail: `${notice ? "Notice issued" : "No notice yet"} ${Math.floor(fromReceipt)} days after the application was received. The general ${NOTICE_DAYS_FROM_COMPLETION}-day period (12 CFR 1002.9(a)(1)(i)) runs from receipt of a completed application, and the records do not say when this one became complete. Check the completion date and whether a notice of incompleteness was sent.` });
   if (l.aiSystemId && l.aiReasonCodes.filter((c) => c.code.startsWith("R")).length === 0 && l.aiRec !== "approve") issues.push({ issue: "missing_model_codes", detail: "AI recommendation recorded without reason codes" });
   const aiFinal = (l.aiRec === "approve" && l.final === "declined") || (l.aiRec === "decline" && l.final !== "declined");
   if (aiFinal) issues.push({ issue: "ai_final_differ", detail: `AI recommended ${l.aiRec}; final decision ${l.final}. Notice must reflect the actual reasons for the final decision.` });
   const finalUnsupported = finalCodes.filter((c) => !reasonSupported(c, l));
   if (finalUnsupported.length && !issues.some((i) => i.issue === "unsupported_reason")) issues.push({ issue: "unsupported_reason", detail: `Recorded decision reason(s) not supported by application data: ${finalUnsupported.map((c) => REASON_CODES[c]).join("; ")}` });
-  return { notice, issues, review: s.aaReviews.filter((r) => r.loanId === l.id).slice(-1)[0] };
+  return { notice, issues, fromReceipt, review: s.aaReviews.filter((r) => r.loanId === l.id).slice(-1)[0] };
 }
 
 // ---------------- model risk ----------------
 function psi(a: number[], b: number[], edges: number[]) {
   const bin = (xs: number[]) => { const c = new Array(edges.length + 1).fill(0); for (const x of xs) { let i = 0; while (i < edges.length && x >= edges[i]) i++; c[i]++; } return c.map((v) => Math.max(v / Math.max(xs.length, 1), 0.0005)); };
   const pa = bin(a), pb = bin(b); return sum(pa.map((p, i) => (p - pb[i]) * Math.log(p / pb[i])));
+}
+/** Nearest-rank percentile; null when there is nothing to rank. */
+export function percentile(xs: number[], q: number): number | null {
+  if (!xs.length) return null; const v = [...xs].sort((a, b) => a - b); return v[Math.max(0, Math.ceil(q * v.length) - 1)];
 }
 export function modelRisk(s: State, systemId: string, th: Thresholds) {
   const versions = MODEL_VERSIONS.filter((m) => m.systemId === systemId);
@@ -376,7 +477,7 @@ export function modelRisk(s: State, systemId: string, th: Thresholds) {
       auc: aucFor(ml), outcomes: approvedOut.length, defaultRate: approvedOut.length ? approvedOut.filter((l) => l.defaulted12m).length / approvedOut.length : NaN,
       missingExec: ml.length ? ml.filter((l) => l.missing.includes("ai_model_execution")).length / ml.length : 0, captured: sysEvents,
       thinFile: ml.length ? ml.filter((l) => l.thinFile).length / ml.length : NaN, docMismatch: ml.filter((l) => l.docAnalysis).length ? ml.filter((l) => (l.docAnalysis?.mismatchPct ?? 0) > 5).length / ml.filter((l) => l.docAnalysis).length : NaN,
-      latency: systemId === "AIS-002" ? 610 : 1.8 + i * 0.4, errorRate: systemId === "AIS-002" ? 0.012 : 0.002 + i * 0.001,
+      turnaroundP95: percentile(ml.filter((l) => l.aiAt > 0).map((l) => (l.aiAt - l.appAt) / 60_000), 0.95), errorRate: systemId === "AIS-002" ? 0.012 : 0.002 + i * 0.001,
       reasonMix: Object.entries(groupBy(ml.filter((l) => l.aiRec !== "approve"), (l) => l.aiReasonCodes[0]?.code || "none")).map(([k, v]) => ({ code: k, share: v.length / Math.max(1, ml.filter((l) => l.aiRec !== "approve").length) })).sort((a, b) => b.share - a.share),
     };
   });

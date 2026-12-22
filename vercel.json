@@ -4,6 +4,35 @@
   "installCommand": "npm install --no-audit --no-fund",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "main": true,
+      "feature/server-dataset": true
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/v1/:lt_path*",
+      "destination": "/api/v1?lt_path=:lt_path*"
+    },
+    {
+      "source": "/api/v1/:lt_path*",
+      "destination": "/api/v1?lt_path=:lt_path*"
+    },
+    {
+      "source": "/api/schema",
+      "destination": "/api/v1?lt_path=schema"
+    },
+    {
+      "source": "/api/auth/start",
+      "destination": "/api/auth?op=start"
+    },
+    {
+      "source": "/api/auth/callback",
+      "destination": "/api/auth?op=callback"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
@@ -33,7 +62,8 @@
   ],
   "functions": {
     "api/**/*.js": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "public/verify-evidence.sh"
     }
   },
   "crons": [

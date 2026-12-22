@@ -6,9 +6,12 @@ import { headerValue, verifySignature } from "./signature.js";
 import { validateNotification } from "./notification.js";
 
 export async function handleNotification(input, deps) {
-  const { rawBody, headers, requestId, now = Date.now() } = input;
+  const { rawBody, headers, requestId, clientIp, now = Date.now() } = input;
   const cfg = deps.config;
+  let authenticated = false;
   const reject = async (status, code, reason, extra = {}) => {
+    // Anyone can send unsigned requests, so the audit rows they cause are capped per address. The response is unchanged.
+    if (!authenticated && clientIp && !(await deps.rateLimit("wh-reject:" + clientIp, 30, 60).catch(() => false))) return { status, body: { error: code, requestId }, headers: extra.headers };
     await deps.audit({ tenant: extra.tenant ?? null, channel: deps.channel ?? "webhook", decision: "rejected", reason: `${code}: ${reason}`, requestId, actor: extra.actor, subjectRef: extra.subjectRef, detail: { code } });
     return { status, body: { error: code, requestId }, headers: extra.headers };
   };
@@ -23,6 +26,7 @@ export async function handleNotification(input, deps) {
   const keys = deps.signingKeysFor(subscriptionId);
   if (!keys.length) return reject(401, "unknown_subscription", "no signing key for this subscription", { actor: subscriptionId ? "subscription:" + String(subscriptionId).slice(0, 40) : undefined });
   if (!verifySignature(rawBody, sig, keys)) return reject(401, "bad_signature", "signature does not match", { actor: "subscription:" + subscriptionId.slice(0, 40) });
+  authenticated = true;
 
   // 3. Parse and validate (signed, but still untrusted input).
   let parsed;
@@ -36,7 +40,10 @@ export async function handleNotification(input, deps) {
   const inst = await deps.lookupInstance(n.instanceId);
   if (!inst) return reject(403, "unknown_instance", "instance is not mapped to a tenant", { actor: "instance:" + n.instanceId });
   if (inst.is_mock !== (cfg.mode === "mock")) return reject(403, "instance_mode_mismatch", "instance mode does not match connector mode", { actor: "instance:" + n.instanceId });
-  if (inst.subscription_id && inst.subscription_id !== subscriptionId) return reject(403, "subscription_mismatch", "subscription is not registered for this instance", { tenant: inst.tenant_id, actor: "instance:" + n.instanceId });
+  // Live API credentials belong to one instance; accepting another would fetch its loans with the wrong lender's access.
+  if (cfg.mode === "live" && n.instanceId !== cfg.instanceId) return reject(403, "instance_not_configured", "instance is not the one this deployment holds credentials for", { tenant: inst.tenant_id, actor: "instance:" + n.instanceId });
+  // An instance registered without a subscription id is refused: otherwise any subscription's key could sign for it.
+  if (inst.subscription_id !== subscriptionId) return reject(403, "subscription_mismatch", "subscription is not registered for this instance", { tenant: inst.tenant_id, actor: "instance:" + n.instanceId });
   const env = headerValue(headers, "elli-environment");
   if (inst.environment && env && env !== inst.environment) return reject(403, "environment_mismatch", "Elli-Environment does not match the instance", { tenant: inst.tenant_id });
   const tenant = inst.tenant_id;

@@ -2,26 +2,36 @@
   "name": "lendtrace-ai-governance",
   "version": "1.0.0",
   "private": true,
-  "description": "LendTrace \u2014 independent AI governance, audit and fair lending oversight platform for financial institutions (portfolio prototype, synthetic data).",
+  "description": "LendTrace — independent AI governance, audit and fair lending oversight platform for financial institutions (portfolio prototype, synthetic data).",
   "type": "module",
   "scripts": {
-    "build": "node scripts/build-server.mjs && node scripts/migrate.mjs && node scripts/seed.mjs && node scripts/build.mjs",
+    "build": "node scripts/build-server.mjs && node scripts/migrate.mjs && node scripts/preview-checkpoints.mjs && node scripts/seed.mjs && node scripts/build.mjs",
     "dev": "node scripts/build-server.mjs && node scripts/build.mjs --dev && node scripts/serve.mjs",
     "serve": "node scripts/serve.mjs",
-    "test": "node scripts/build-server.mjs && node scripts/test.mjs && node tests/server.test.mjs",
+    "test": "node scripts/run-tests.mjs",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "13.3.0",
+    "@simplewebauthn/server": "13.3.3",
+    "asn1js": "4.1.0",
+    "aws4fetch": "1.0.20",
+    "openid-client": "6.9.1",
+    "pkijs": "4.0.1",
     "pdf-lib": "1.17.1",
+    "pg": "^8.13.1",
     "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "pg": "^8.13.1"
+    "react-dom": "19.2.8"
   },
   "devDependencies": {
+    "@seriousme/openapi-schema-validator": "2.12.0",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
     "esbuild": "0.28.2",
+    "jose": "6.3.1",
     "typescript": "6.0.3"
   },
   "engines": {
-    "node": ">=20"
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

@@ -114,6 +114,10 @@ export interface AIEvent {
   evidence?: string[]; reviewStatus: "unreviewed" | "reviewed" | "flagged"; provenance: Provenance;
   hash: string; prevHash: string; related?: string[]; coverage: "captured" | "late" | "manually_attested";
   summary: string; simulated?: boolean; corrects?: string;
+  /** Set by the server when it left something out for this role: the hash cannot be recomputed here, so its result is given. */
+  withheld?: { ok: boolean };
+  /** "database": a user action in lt.ledger_events (chain computed by Postgres). Absent: seeded demo history. */
+  chain?: "database"; ledgerSeq?: number; /** Integrity result supplied by the server. */ ok?: boolean;
 }
 
 export type FindingClass =
@@ -123,7 +127,7 @@ export type FindingClass =
 export interface Alert {
   id: string; inst: string; at: number; category: "fair_lending" | "override" | "adverse_action" | "model_risk" | "audit_coverage" | "vendor" | "unauthorized_ai" | "policy" | "privacy" | "integrity";
   severity: "low" | "medium" | "high" | "critical"; title: string; detail: string; classification: FindingClass;
-  status: "open" | "under_review" | "escalated" | "closed"; loanIds: string[]; related?: { kind: string; id: string }[];
+  status: "open" | "under_review" | "escalated" | "closed"; loanIds: string[]; /** Applications exist but the role may not see them. */ loanIdsWithheld?: boolean; related?: { kind: string; id: string }[];
   route?: string; owner?: string; disposition?: string; simulated?: boolean;
 }
 
@@ -163,7 +167,7 @@ export interface ActivityLog { id: string; at: number; user: string; role: RoleI
 export interface ExamPackage { id: string; name: string; createdAt: number; createdBy: string; items: { kind: string; id: string }[]; sharedWithExaminer: boolean; note: string }
 
 export interface Thresholds {
-  airReview: number; // adverse impact ratio below which review is triggered (e.g. 0.80)
+  airReview: number; // group rate / reference rate below which review is prompted; a screening convention, not a legal test for lending
   ppReview: number; // absolute pp difference trigger
   minSample: number; // small-sample warning
   pValue: number;
