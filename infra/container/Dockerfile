@@ -10,6 +10,8 @@ RUN node scripts/build-server.mjs && node scripts/build.mjs && npm prune --omit=
 
 FROM node:22-bookworm-slim
 WORKDIR /app
+#checkov:skip=CKV_DOCKER_4:COPY cannot fetch a URL. This is Amazon's published certificate list, fetched over HTTPS
+#checkov:skip=CKV_DOCKER_2:ECS ignores HEALTHCHECK; the load balancer checks /healthz instead
 # Amazon's certificate authorities. The app verifies the database certificate, and Node does not trust these by default.
 ADD --chmod=444 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/rds-global-bundle.pem
 ENV NODE_ENV=production NODE_EXTRA_CA_CERTS=/etc/ssl/rds-global-bundle.pem
