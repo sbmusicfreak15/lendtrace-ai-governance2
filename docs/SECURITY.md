@@ -94,7 +94,7 @@ browser ── GET /api/data ──▶ lt_app (tenant set per transaction) ─�
   - `lt.legal_holds` blocks deletion for the subjects it covers.
   - `lt.purge_expired()` is the only deletion path. It is SECURITY DEFINER, deletes only expired, unheld, purgeable rows of the current tenant, and writes to the append-only `lt.deletion_log`.
   - The ledger is not purgeable through the app.
-- **Backups:** Neon keeps a point-in-time restore window. Its length depends on the plan; check the project settings. Branching gives instant restore points before risky changes. Preview deployments use their own branch.
+- **Backups:** Neon keeps a point-in-time restore window. Its length depends on the plan; check the project settings. Branching gives instant restore points before risky changes. Preview deployments use their own branch. Recovery steps, targets, the restore drill and what losing `LT_MASTER_KEY` costs are in [DR-PLAN.md](DR-PLAN.md). The drill has passed locally and has not yet been run on Neon.
 - **Transport:** TLS with certificate verification (`rejectUnauthorized: true`), plus per-role `statement_timeout` and `idle_in_transaction_session_timeout`.
 
 ### Connector

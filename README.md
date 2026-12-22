@@ -209,7 +209,7 @@ Dependabot (`.github/dependabot.yml`) opens weekly grouped updates for npm packa
 
 ## Security considerations
 
-See **[docs/SECURITY.md](docs/SECURITY.md)** for the STRIDE threat model, each control and what remains.
+See **[docs/SECURITY.md](docs/SECURITY.md)** for the STRIDE threat model, each control and what remains. Backups, recovery steps and the restore drill are in **[docs/DR-PLAN.md](docs/DR-PLAN.md)** (tested locally; not yet run on Neon).
 
 Implemented:
 - **Postgres row-level security** per tenant, and **least-privilege runtime roles**: the app never connects as the owner.
