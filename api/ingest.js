@@ -4,37 +4,19 @@
 // system_admin. The tenant comes from the key, never from the body. Accepted events are appended to the tenant's
 // hash-chained ledger through lt.append_event (role lt_ingest, row-level security). Rate limited per key and IP.
 //
-// Demo mode only (LT_DEMO_MODE=on, mock connector): requests without a key but with the old x-lendtrace-role header
-// are validated and hashed but NOT stored, so the in-app API demo keeps working without exposing a key.
-import { createHash } from "node:crypto";
-import { validateEvent, dedupeKey, SCHEMA_VERSION, KNOWN_SYSTEMS } from "../shared/eventSchema.js";
+// Demo mode only (LT_DEMO_MODE=on, mock connector): a signed-in browser session whose role may import data can send a
+// sample without a key. It is validated and hashed but NOT stored, so the in-app API demo exposes no key.
+import { SCHEMA_VERSION } from "../shared/eventSchema.js";
 import { LIMITS, config } from "../server/config.js";
 import { HttpError, bearer, clientIp, newRequestId, readRawBody, requireJsonContentType, send, strictJsonParse } from "../server/http.js";
-import { verifyApiKey } from "../server/auth.js";
-import { appendEvents, audit, auditNoTenant, lookupApiKey, rateLimit, touchApiKey } from "../server/store.js";
+import { identifyCaller } from "../server/auth.js";
+import { audit, auditNoTenant, lookupApiKey, rateLimit, touchApiKey } from "../server/store.js";
 import { withTenant } from "../server/db.js";
-import { encryptField } from "../server/keys.js";
+import { appendSummary, appendValidatedChecked, canonicalHash, validateBatch } from "../server/ingest.js";
+import { permissionProblem, requireSameOrigin, optionalSession } from "../server/session.js";
 import { log } from "../server/log.js";
+import { noteLedgerWrite } from "../server/evidence/anchor.js";
 
-const DEMO_ROLES = new Set(["integration", "system_admin"]);
-
-function canonical(v) {
-  if (v === null || typeof v !== "object") return JSON.stringify(v ?? null);
-  if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
-  return "{" + Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
-}
-
-function validateBatch(events) {
-  const seen = new Set(); const ok = []; const rejected = [];
-  events.forEach((raw, i) => {
-    const r = validateEvent(raw && typeof raw === "object" ? raw : {}, { knownSystems: KNOWN_SYSTEMS });
-    if (!r.ok) return rejected.push({ index: i, eventId: typeof raw?.eventId === "string" ? raw.eventId.slice(0, 80) : null, errors: r.errors });
-    const key = dedupeKey(r.event);
-    if (seen.has(key)) return rejected.push({ index: i, eventId: r.event.eventId ?? null, errors: [{ field: "eventId", message: "Duplicate within request" }] });
-    seen.add(key); ok.push({ index: i, event: r.event, key });
-  });
-  return { ok, rejected };
-}
 
 export default async function handler(req, res) {
   const requestId = newRequestId(req);
@@ -43,19 +25,21 @@ export default async function handler(req, res) {
   try {
     requireJsonContentType(req);
     const token = bearer(req);
-    const demoRole = String(req.headers["x-lendtrace-role"] || "");
 
     if (!token) {
-      if (!cfg.demoMode || !demoRole) return send(res, 401, { error: "authentication_required", message: "Send a tenant API key: Authorization: Bearer lt_…", requestId }, { "www-authenticate": "Bearer" });
+      const session = cfg.demoMode && cfg.hasDatabase ? await optionalSession(req) : null;
+      if (!session) return send(res, 401, { error: "authentication_required", message: "Send a tenant API key: Authorization: Bearer lt_…", requestId }, { "www-authenticate": "Bearer" });
       // ---- demo validate-only path (nothing persisted)
-      if (cfg.hasDatabase && !(await rateLimit("demo-ingest:" + clientIp(req), 30, 60))) return send(res, 429, { error: "rate_limited", requestId }, { "retry-after": "60" });
-      if (!DEMO_ROLES.has(demoRole)) return send(res, 403, { error: "forbidden", message: `Role '${demoRole.slice(0, 40)}' may not ingest events. Allowed: integration, system_admin.`, requestId });
+      requireSameOrigin(req);
+      if (!(await rateLimit("demo-ingest:" + clientIp(req), 30, 60))) return send(res, 429, { error: "rate_limited", requestId }, { "retry-after": "60" });
+      const problem = permissionProblem(session, "import_data");
+      if (problem) return send(res, 403, { error: problem.code, message: problem.reason, requestId });
       const body = strictJsonParse(await readRawBody(req, LIMITS.ingestBodyBytes));
       const events = Array.isArray(body) ? body : body.events;
       if (!Array.isArray(events) || !events.length) throw new HttpError(400, "no_events", "Body must be an array of events or { events: [...] }");
       if (events.length > LIMITS.ingestMaxEvents) throw new HttpError(413, "too_many_events");
       const { ok, rejected } = validateBatch(events);
-      const accepted = ok.map(({ index, event }) => ({ index, eventId: event.eventId ?? null, type: event.type, contentHash: createHash("sha256").update(canonical({ tenant: cfg.demoTenant, ...event })).digest("hex") }));
+      const accepted = ok.map(({ index, event }) => ({ index, eventId: event.eventId ?? null, type: event.type, contentHash: canonicalHash({ tenant: session.tenant, ...event }) }));
       return send(res, rejected.length && !accepted.length ? 422 : 202, {
         schema: SCHEMA_VERSION, mode: "demo-validate-only", persisted: false, received: events.length, accepted: accepted.length, rejected: rejected.length,
         results: { accepted, rejected }, requestId,
@@ -65,9 +49,10 @@ export default async function handler(req, res) {
 
     // ---- authenticated path
     if (!(await rateLimit("ingest-ip:" + clientIp(req), 120, 60))) return send(res, 429, { error: "rate_limited", requestId }, { "retry-after": "60" });
-    const auth = await verifyApiKey(token, lookupApiKey, { allowedRoles: ["integration", "system_admin"] });
+    const auth = await identifyCaller(token, lookupApiKey, { allowedRoles: ["integration", "system_admin"] });
     if (!auth.ok) {
-      await auditNoTenant({ channel: "api", decision: "rejected", reason: auth.code, requestId, actor: "ip:" + clientIp(req) });
+      // Capped per address, as in /v1: rows without an institution are outside every retention purge.
+      if (await rateLimit("v1-refused:" + clientIp(req), 20, 60)) await auditNoTenant({ channel: "api", decision: "rejected", reason: auth.code, requestId, actor: "ip:" + clientIp(req) });
       return send(res, auth.status, { error: auth.code, requestId });
     }
     if (!(await rateLimit("ingest-key:" + auth.prefix, 60, 60))) return send(res, 429, { error: "rate_limited", requestId }, { "retry-after": "60" });
@@ -84,21 +69,23 @@ export default async function handler(req, res) {
     const { ok, rejected } = validateBatch(events);
 
     const results = await withTenant("ingest", auth.tenant, async (c) => {
-      const toAppend = ok.map(({ event, key }) => {
-        const eventId = "api:" + createHash("sha256").update(key).digest("hex").slice(0, 32);
-        const { summary, ...rest } = event;
-        // Free text is stored only as AES-256-GCM ciphertext.
-        const payload = { ...rest, schema: SCHEMA_VERSION, summaryEnc: summary ? encryptField(summary, `${auth.tenant}|ledger|summary`) : undefined };
-        return { eventId, eventType: event.type, occurredAt: new Date(event.at).toISOString(), source: "api", subjectRef: event.loanId ?? null, payload: JSON.parse(JSON.stringify(payload)) };
-      });
-      const appended = await appendEvents(c, toAppend);
-      await audit(c, { tenant: auth.tenant, channel: "api", decision: appended.length ? "accepted" : "rejected", reason: `${appended.filter((a) => !a.duplicate).length} appended, ${appended.filter((a) => a.duplicate).length} duplicate, ${rejected.length} rejected`, requestId, actor: "key:" + auth.prefix });
+      const appended = await appendValidatedChecked(c, auth.tenant, ok, auth.keyId);
+      await audit(c, { tenant: auth.tenant, channel: "api", decision: appended.length ? "accepted" : "rejected", reason: appendSummary(appended, rejected), requestId, actor: "key:" + auth.prefix });
       return appended;
     });
-    return send(res, rejected.length && !results.length ? 422 : 202, {
+    if (results.some((r) => !r.duplicate)) noteLedgerWrite(auth.tenant); // after the response: sign, archive and timestamp
+    // A repeated id with other content is a conflict, not a duplicate: the first version is kept and the new one is not
+    // stored. The sender is told so if it may know (the same rule as /v1); the audit trail always says it.
+    const conflict = (r) => r.disclose && !r.matchesStored;
+    const conflicts = results.filter(conflict).length;
+    return send(res, !results.length ? 422 : conflicts === results.length ? 409 : 202, {
       schema: SCHEMA_VERSION, tenant: auth.tenant, persisted: true, received: events.length,
-      accepted: results.filter((r) => !r.duplicate).length, duplicates: results.filter((r) => r.duplicate).length, rejected: rejected.length,
-      results: { accepted: results.map((r) => ({ eventId: r.eventId, seq: r.seq, hash: r.hash, duplicate: r.duplicate })), rejected }, requestId,
+      accepted: results.filter((r) => !r.duplicate).length, duplicates: results.filter((r) => r.duplicate && !conflict(r)).length, conflicts, rejected: rejected.length,
+      results: {
+        accepted: results.filter((r) => !conflict(r)).map((r) => ({ eventId: r.eventId, seq: r.seq, ...(r.disclose ? { hash: r.hash } : {}), duplicate: r.duplicate, ...(r.disclose ? {} : { compared: false }) })),
+        conflicts: results.flatMap((r, i) => (conflict(r) ? [{ index: ok[i].index, sourceEventId: ok[i].event.eventId ?? null, eventId: r.eventId, seq: r.seq, message: "This event id is already stored with different content. Send a correction as a new event with a new eventId." }] : [])),
+        rejected,
+      }, requestId,
     });
   } catch (e) {
     if (e instanceof HttpError) return send(res, e.status, { error: e.code, message: e.message !== e.code ? e.message : undefined, requestId });

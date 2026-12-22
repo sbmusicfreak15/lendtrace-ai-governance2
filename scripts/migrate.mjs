@@ -22,6 +22,11 @@ const ROLES = [
   { name: "lt_app", login: true },
   { name: "lt_ingest", login: true },
   { name: "lt_fairlending", login: true },
+  { name: "lt_keys", login: true },
+  { name: "lt_actions", login: true },
+  { name: "lt_auth", login: true },
+  { name: "lt_ops", login: true },
+  { name: "lt_docs", login: true },
 ];
 const literal = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 
@@ -74,6 +79,8 @@ try {
       throw new Error(`Migration ${version} failed: ${e.message}`);
     }
   }
+  // Every function in schema lt: no EXECUTE for PUBLIC, and pg_temp searched last (see migration 010).
+  if ((await client.query("SELECT to_regprocedure('lt.harden_functions()') IS NOT NULL AS ok")).rows[0].ok) await client.query("SELECT lt.harden_functions()");
   await client.query("GRANT USAGE ON SCHEMA lt TO lt_app");
   await client.query("GRANT SELECT ON lt.schema_migrations TO lt_app");
   const head = (await client.query("SELECT max(version) AS v, count(*)::int AS n FROM lt.schema_migrations")).rows[0];

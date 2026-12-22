@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { apiGet, useView } from "../api";
-import { ViewStatus, LocalActionsNote } from "../view";
+import { ViewStatus } from "../view";
 import { useApp, useRoute, navigate, rangeBounds } from "../ctx";
 import { PageHeader, Card, Table, Btn, Select, Badge, Tabs, Mono, Callout, Drawer, download, Stat, LineChart, HBars, KV } from "../components";
-import { ProvBadge, Emp, SimTag, LoanLink } from "../domain";
+import { ProvBadge, ChainBadge, Emp, SimTag, LoanLink } from "../domain";
 import { EventDetail } from "./loans";
 import { coverageSummary, filterLoans } from "../../data/analytics";
 import { AI_SYSTEMS, DEPARTMENTS, systemName, empName } from "../../data/reference";
@@ -15,12 +15,11 @@ const TYPES = ["application_received", "ai_model_execution", "document_analysis"
 export function LedgerPage() {
   const app = useApp(); const { query } = useRoute();
   const view = query.view ?? "events";
-  const head = useView<{ head: { count: number; headHash: string } }>(app.inst, app.role, "ledgerEvents", { pg: 0 }).data?.head;
+  const head = useView<{ head: { count: number; headHash: string; actions: { count: number; headSeq: number; headHash: string } } }>(app.inst, app.role, "ledgerEvents", { pg: 0 }).data?.head;
   return (
     <div className="page">
       <PageHeader title="AI Activity Ledger" sub="Append-only, hash-chained system of record for observable AI-related activity. Corrections are appended as new linked events; nothing is silently modified."
-        actions={head ? <Badge tone="slate">{fmtNum(head.count)} records in the database • head {head.headHash.slice(0, 10)}…</Badge> : undefined} />
-      <LocalActionsNote />
+        actions={head ? <Badge tone="slate">{fmtNum(head.count)} demo history records • {fmtNum(head.actions.count)} recorded in this workspace</Badge> : undefined} />
       <Tabs value={view} onChange={(v) => navigate("/app/ledger", { view: v === "events" ? undefined : v })} tabs={[{ id: "events", label: "Events" }, { id: "coverage", label: "Audit coverage" }, { id: "integrity", label: "Integrity verification" }]} />
       {view === "events" && <Events />}
       {view === "coverage" && <Coverage />}
@@ -32,12 +31,12 @@ export function LedgerPage() {
 function Events() {
   const app = useApp(); const { query } = useRoute();
   const [q, setQ] = useState(query.q ?? query.loan ?? "");
-  const [type, setType] = useState(query.type ?? ""); const [sys, setSys] = useState(query.system ?? ""); const [prov, setProv] = useState(""); const [dept, setDept] = useState(query.dept ?? ""); const [flag, setFlag] = useState(query.flag ?? "");
+  const [type, setType] = useState(query.type ?? ""); const [sys, setSys] = useState(query.system ?? ""); const [prov, setProv] = useState(""); const [dept, setDept] = useState(query.dept ?? ""); const [flag, setFlag] = useState(query.flag ?? ""); const [chain, setChain] = useState(query.chain ?? "");
   const [qd, setQd] = useState(q);
   useEffect(() => { const t = setTimeout(() => setQd(q), 300); return () => clearTimeout(t); }, [q]);
   const [pg, setPg] = useState(0);
   const bounds = rangeBounds(app.range);
-  const filters = { q: qd.trim() || undefined, type, system: sys, provenance: prov, dept, flag, ai: query.ai ? "1" : undefined, from: bounds.from };
+  const filters = { q: qd.trim() || undefined, type, system: sys, provenance: prov, dept, flag, chain, ai: query.ai ? "1" : undefined, from: bounds.from };
   const fkey = JSON.stringify(filters);
   useEffect(() => { setPg(0); }, [fkey]);
   const v = useView<{ total: number; page: number; pageSize: number; events: (AIEvent & { ok: boolean })[] }>(app.inst, app.role, "ledgerEvents", { ...filters, pg });
@@ -47,7 +46,7 @@ function Events() {
   const sel = detail.data?.event ?? listed ?? null;
   const exportRows = async (fmt: "csv" | "json") => {
     try {
-      const r = await apiGet<{ total: number; limit: number; rows: Record<string, unknown>[] }>({ op: "view", name: "ledgerExport", tenant: app.inst, ...filters }, app.role);
+      const r = await apiGet<{ total: number; limit: number; rows: Record<string, unknown>[] }>({ op: "view", name: "ledgerExport", ...filters });
       if (r.total > r.limit) app.toast(`Exported the newest ${r.limit.toLocaleString()} of ${r.total.toLocaleString()} matching records. Narrow the filters for a complete export.`, "info");
       if (fmt === "csv") download("lendtrace_ledger.csv", toCsv(r.rows), "text/csv"); else download("lendtrace_ledger.json", JSON.stringify(r.rows, null, 1), "application/json");
     } catch (e) { app.toast("Export failed: " + (e as Error).message, "error"); }
@@ -61,8 +60,9 @@ function Events() {
       <Select ariaLabel="Department" value={dept} onChange={setDept} options={[{ value: "", label: "All departments" }, ...DEPARTMENTS.map((d) => ({ value: d, label: d }))]} />
       <Select ariaLabel="Provenance" value={prov} onChange={setProv} options={[{ value: "", label: "Any provenance" }, ...["source_system", "imported", "manually_attested", "simulated", "lendtrace_generated"].map((p) => ({ value: p, label: p.replace(/_/g, " ") }))]} />
       <Select ariaLabel="Risk flag" value={flag} onChange={setFlag} options={[{ value: "", label: "Any risk flag" }, ...["insufficient_documentation", "exceeds_authority", "delivery_evidence_missing", "income_mismatch", "possible_member_pii", "unapproved_ai_tool"].map((p) => ({ value: p, label: p.replace(/_/g, " ") }))]} />
-      <Btn icon="download" onClick={() => exportRows("csv")}>CSV</Btn>
-      <Btn icon="download" onClick={() => exportRows("json")}>JSON</Btn>
+      <Select ariaLabel="Source of the record" value={chain} onChange={setChain} options={[{ value: "", label: "Demo history and recorded actions" }, { value: "database", label: "Recorded actions only" }, { value: "demo", label: "Demo history only" }]} />
+      {app.can("export_reports") && <><Btn icon="download" onClick={() => exportRows("csv")}>CSV</Btn>
+      <Btn icon="download" onClick={() => exportRows("json")}>JSON</Btn></>}
     </div>
     {!v.data ? <ViewStatus v={v} what="ledger records" /> : <Card pad={false}>
       <Table rows={v.data.events} rowKey={(e) => e.id} onRow={(e) => setSelId(e.id)} initialSort={{ key: "seq", dir: -1 }} dense pageSize={size}
@@ -74,7 +74,7 @@ function Events() {
           { key: "actor", label: "Actor", render: (e) => <Emp id={e.actor} /> },
           { key: "sys", label: "AI system", render: (e) => (e.systemId ? <span className="xs">{systemName(e.systemId)}{e.modelVersion ? ` v${e.modelVersion}` : ""}</span> : "—") },
           { key: "sum", label: "Summary", render: (e) => <span className="ell-2 sm">{e.summary}</span>, width: "34%" },
-          { key: "prov", label: "Provenance", render: (e) => <ProvBadge v={e.provenance} /> },
+          { key: "prov", label: "Provenance", render: (e: AIEvent) => <span className="row gap-xs"><ChainBadge e={e} /><ProvBadge v={e.provenance} /></span> },
         ]} />
       <div className="row gap-s pad" style={{ justifyContent: "space-between" }}>
         <span className="muted sm">{total ? `${(pg * size + 1).toLocaleString()}–${Math.min(total, (pg + 1) * size).toLocaleString()} of ${total.toLocaleString()} records` : "No matching records"}{v.loading ? " • updating…" : ""}</span>
@@ -117,27 +117,34 @@ function Coverage() {
   </div>;
 }
 
+interface Verification { at: number; by: string; checked: number; failures: { id: string; seq: number; kind: string; loanId?: string }[]; ms: number; headHash: string; database?: { checked: number; ok: boolean; headSeq: number; headHash: string } }
 function Integrity() {
-  const app = useApp(); const { s } = app; const local = s.lastVerification;
-  const [run, setRun] = useState(false);
-  const v = useView<{ checked: number; failures: { id: string; seq: number; kind: string; loanId?: string }[]; ms: number; headHash: string; at: number }>(app.inst, app.role, run ? "verify" : null, { user: app.user });
-  useEffect(() => { if (v.data && run) app.toast(v.data.failures.length ? `${v.data.failures.length} integrity failure(s) detected in the database` : "All database records verified", v.data.failures.length ? "error" : "ok"); }, [v.data]);
-  const r = v.data;
+  const app = useApp(); const [busy, setBusy] = useState(false);
+  const v = useView<{ last: Verification | null }>(app.inst, app.role, "integrity");
+  const run = async () => {
+    setBusy(true);
+    try { const r = await app.act("integrity.verify", {}); if (r) app.toast(r.failures ? `${r.failures} integrity failure(s) detected` : "All records verified", r.failures ? "error" : "ok"); }
+    finally { setBusy(false); }
+  };
+  const r = v.data?.last;
   return <div className="stack">
-    <Card title="Hash-chain verification (database)" sub="Recomputes SHA-256 over each stored record's canonical content plus the previous record's hash, and checks every link, on the server over the records in Postgres." actions={app.can("verify_integrity") ? <Btn kind="primary" icon="hash" onClick={() => { if (run) v.reload(); else setRun(true); }}>Run verification</Btn> : <Badge tone="slate">Read-only</Badge>}>
-      {r ? <KV cols={3} rows={[["Last run", fmtDateTime(r.at)], ["Run by", empName(app.user)], ["Duration", `${r.ms} ms`], ["Records checked", fmtNum(r.checked)], ["Failures", r.failures.length ? <Badge tone="red">{r.failures.length}</Badge> : <Badge tone="indigo">0</Badge>], ["Chain head", <Mono>{r.headHash.slice(0, 32)}…</Mono>]]} /> : run ? <ViewStatus v={v} what="the verification" /> : <p className="muted">Not run yet in this session. Click “Run verification”.</p>}
+    <Card title="Integrity verification" sub="Runs on the server over the records in Postgres. Two hash chains are checked: the seeded demo history, whose chain the application computes, and the database ledger, which holds recorded actions and connector events and whose chain Postgres computes." actions={app.can("verify_integrity") ? <Btn kind="primary" icon="hash" disabled={busy} onClick={run}>{busy ? "Verifying…" : "Run verification"}</Btn> : <Badge tone="slate">Read-only</Badge>}>
+      {!v.data ? <ViewStatus v={v} what="the last verification" /> : r ? <>
+        <KV cols={3} rows={[["Last run", fmtDateTime(r.at)], ["Run by", empName(r.by)], ["Failures", r.failures.length ? <Badge tone="red">{r.failures.length}</Badge> : <Badge tone="indigo">0</Badge>]]} />
+        <div className="grid-2">
+          <div><h4>Demo history</h4><KV rows={[["Records checked", fmtNum(r.checked)], ["Chain head", <Mono>{r.headHash.slice(0, 32)}…</Mono>], ["Duration", `${fmtNum(r.ms)} ms`]]} /></div>
+          {r.database && <div><h4>Database ledger</h4><KV rows={[["Records checked", fmtNum(r.database.checked)], ["Chain head", <Mono>{r.database.headHash.slice(0, 32)}…</Mono>], ["Result", r.database.ok ? <Badge tone="indigo">Chain intact, actions match</Badge> : <Badge tone="red">Failed</Badge>]]} /></div>}
+        </div></> : <p className="muted">Not run yet in this workspace. Each run is recorded in the ledger.</p>}
       {r && r.failures.length > 0 && <>
-        <Callout tone="danger" title="Altered records detected">The following records' stored content no longer matches the hash computed at ingestion. This is what an out-of-band database edit looks like. The chain links remain intact, which localizes the change to these records.</Callout>
-        <table className="tbl"><thead><tr><th>Event</th><th>Seq</th><th>Failure</th><th>Application</th><th /></tr></thead><tbody>{r.failures.map((f) => <tr key={f.id + f.kind}><td><Mono>{f.id}</Mono></td><td>{f.seq}</td><td>{f.kind.replace(/_/g, " ")}</td><td>{f.loanId ? <LoanLink id={f.loanId} /> : "—"}</td><td><Btn size="sm" onClick={() => navigate("/app/ledger", { event: f.id })}>Inspect</Btn></td></tr>)}</tbody></table>
+        {r.failures.some((f) => f.kind === "content_mismatch") && <Callout tone="danger" title="Altered records detected">The stored content of the records marked “content mismatch” no longer matches the hash computed at ingestion. This is what an out-of-band database edit looks like.</Callout>}
+        {r.failures.some((f) => f.kind !== "content_mismatch") && <Callout tone="danger" title="Missing or reordered records detected">The chain does not link up, or the number of records differs from the number originally loaded. Records were removed, added or reordered.</Callout>}
+        <table className="tbl"><thead><tr><th>Event</th><th>Seq</th><th>Failure</th><th>Application</th><th /></tr></thead><tbody>{r.failures.map((f) => <tr key={f.id + f.kind}><td><Mono>{f.id}</Mono></td><td>{f.seq || "—"}</td><td>{f.kind.replace(/_/g, " ")}</td><td>{f.loanId ? <LoanLink id={f.loanId} /> : "—"}</td><td>{f.kind !== "record_count_mismatch" && f.id.startsWith("EV-") && <Btn size="sm" onClick={() => navigate("/app/ledger", { event: f.id })}>Inspect</Btn>}</td></tr>)}</tbody></table>
       </>}
-    </Card>
-    <Card title="Verification in this browser" sub="The same check over the records loaded into this browser plus any actions journaled here (used by the examination-readiness score)." actions={app.can("verify_integrity") ? <Btn icon="hash" onClick={() => { if (!s.full) { app.toast("Records are still loading from the database. Try again in a moment.", "info"); return; } const x = app.store.verify(app.user); app.toast(x.failures.length ? `${x.failures.length} integrity failure(s) detected` : "All records verified", x.failures.length ? "error" : "ok"); }}>Verify in browser</Btn> : undefined}>
-      {local ? <KV cols={3} rows={[["Last run", fmtDateTime(local.at)], ["Records checked", fmtNum(local.checked)], ["Failures", local.failures.length]]} /> : <p className="muted sm">Not run in this session.</p>}
     </Card>
     <Card title="How it works — and what it is not">
       <ol className="steps">
         <li>Each event is serialized canonically (sorted keys) and hashed with SHA-256 together with the previous event's hash.</li>
-        <li>Records are append-only at the application level: there is no edit or delete path in the UI or action API. Corrections are new events that reference the original.</li>
+        <li>Actions are appended to the database ledger. No runtime role can update or delete a record there, and triggers reject both. Corrections are new events that reference the original.</li>
         <li>Verification recomputes every hash. A content mismatch means a record changed after ingestion; a broken link means records were removed or reordered.</li>
       </ol>
       <Callout tone="warn" title="Prototype boundary">This is demonstrable tamper evidence, not immutable storage. Production would use write-once (WORM) object storage, periodic anchoring of chain heads with an external timestamping service, separate key custody and database-level controls. Use the Integrity Lab in Administration to simulate an out-of-band edit.</Callout>

@@ -9,6 +9,7 @@ const PATTERNS = [
   [/\b[0-9a-f]{32}\b/gi, "[hex32]"],
   [/\b\d{3}-\d{2}-\d{4}\b/g, "[ssn]"],
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]"],
+  [/https:\/\/[^\s"'/]*(?:hooks?|webhook)[^\s"']*/gi, "[webhook-url]"],
   [/postgres(?:ql)?:\/\/[^\s"']+/gi, "postgres://[redacted]"],
   [/\b[A-Za-z0-9_-]{40,}\b/g, "[long-token]"],
 ];
@@ -36,7 +37,12 @@ export function redact(value, depth = 0) {
 let sink = (line) => console.log(line);
 export function setLogSink(fn) { sink = fn; } // used by tests
 
+// Called with the message of every "error" line, so errors can be counted (see server/http.js). It must not throw or wait.
+let errorHook = null;
+export function setErrorHook(fn) { errorHook = fn; }
+
 export function log(level, msg, fields = {}) {
   const line = JSON.stringify({ level, msg: redactString(msg), at: new Date().toISOString(), ...redact(fields) });
   sink(line);
+  if (level === "error" && errorHook) { try { errorHook(String(msg)); } catch { /* monitoring never breaks the caller */ } }
 }

@@ -20,7 +20,7 @@ const { backoffSeconds, recordOutcome } = await import("../server/encompass/work
 const { readRawBody, strictJsonParse, HttpError } = await import("../server/http.js");
 const { redact, redactString, log, setLogSink } = await import("../server/log.js");
 const keys = await import("../server/keys.js");
-const { verifyApiKey, parseApiKey } = await import("../server/auth.js");
+const { identifyCaller, parseApiKey } = await import("../server/auth.js");
 const { config, signingKeysFor } = await import("../server/config.js");
 
 const results = [];
@@ -211,11 +211,11 @@ await t("API keys: format checked, constant-time hash compare, revoked and wrong
   const row = { key_id: "k", tenant_id: "crfcu", secret_hash: keys.sha256Hex(secret), role: "integration", revoked: false, is_demo: false };
   const lookup = async (p) => (p === "0123456789ab" ? row : null);
   assert.equal(parseApiKey("lt_short"), null);
-  assert.ok((await verifyApiKey(key, lookup, { allowedRoles: ["integration"] })).ok);
-  assert.equal((await verifyApiKey(`lt_0123456789ab_${"c".repeat(64)}`, lookup, { allowedRoles: ["integration"] })).status, 401);
-  assert.equal((await verifyApiKey(`lt_ffffffffffff_${secret}`, lookup, { allowedRoles: ["integration"] })).status, 401);
-  assert.equal((await verifyApiKey(key, lookup, { allowedRoles: ["system_admin"] })).status, 403);
-  assert.equal((await verifyApiKey(key, async () => ({ ...row, revoked: true }), { allowedRoles: ["integration"] })).code, "credential_revoked");
+  assert.ok((await identifyCaller(key, lookup, { allowedRoles: ["integration"] })).ok);
+  assert.equal((await identifyCaller(`lt_0123456789ab_${"c".repeat(64)}`, lookup, { allowedRoles: ["integration"] })).status, 401);
+  assert.equal((await identifyCaller(`lt_ffffffffffff_${secret}`, lookup, { allowedRoles: ["integration"] })).status, 401);
+  assert.equal((await identifyCaller(key, lookup, { allowedRoles: ["system_admin"] })).status, 403);
+  assert.equal((await identifyCaller(key, async () => ({ ...row, revoked: true }), { allowedRoles: ["integration"] })).code, "credential_revoked");
 });
 
 // ---------- mapping
@@ -286,46 +286,47 @@ const fakeDataset = () => ({
   state: async () => (calls.push("state"), { state: cachedState, meta: {} }),
   monitoring: async () => (calls.push("monitoring"), monByLoan),
   eventsForLoan: async (_t, id) => (calls.push("events"), hcb.events.filter((e) => e.loanId === id)),
-  snapshotMonitoring: async () => (calls.push("snapshotMonitoring"), []),
-  snapshotCore: async () => ({ ok: true }),
 });
-const demoCfg = () => ({ demoMode: true });
-async function call(query, role, { cfg = demoCfg, method = "GET" } = {}) {
+// The session decides tenant and role; signed out means requireSession throws.
+async function call(query, role, { method = "GET", tenant = "hcb", headers = {} } = {}) {
   calls.length = 0;
-  const h = createHandler({ dataset: fakeDataset, limiter: async () => true, cfg });
-  let status = 0; const headers = {}; let body = "";
-  const res = { set statusCode(v) { status = v; }, get statusCode() { return status; }, setHeader: (k, v) => { headers[k] = v; }, end: (b) => { body = b; } };
-  await h({ method, query, headers: role ? { "x-lt-role": role } : {} }, res);
+  const h = createHandler({ dataset: fakeDataset, limiter: async () => true, session: async () => { if (!role) throw new HttpError(401, "authentication_required"); return { tenant, role, user: "EMP-X", userName: "Test" }; } });
+  let status = 0; const out = {}; let body = "";
+  const res = { set statusCode(v) { status = v; }, get statusCode() { return status; }, setHeader: (k, v) => { out[k] = v; }, end: (b) => { body = b; } };
+  await h({ method, query, headers }, res);
   return { status, body: JSON.parse(body), raw: body };
 }
 const someLoan = hcb.loans.find((l) => l.final === "declined").id;
 
-await t("Data API: demo mode is required (no anonymous access otherwise)", async () => {
-  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "compliance_officer", { cfg: () => ({ demoMode: false }) })).status, 401);
+await t("Data API: a session is required; GET only", async () => {
+  assert.equal((await call({ op: "view", name: "overview" }, null)).status, 401);
+  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, null, { headers: { "x-lt-role": "compliance_officer" } })).status, 401);
+  assert.equal((await call({ op: "view", name: "overview" }, "compliance_officer", { method: "POST" })).status, 405);
 });
-await t("Data API: tenant must be a synthetic demo tenant; role must be a demo role; GET only", async () => {
-  assert.equal((await call({ op: "view", name: "overview", tenant: "other" }, "compliance_officer")).status, 400);
-  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "root")).status, 400);
-  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, undefined)).status, 400);
-  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "compliance_officer", { method: "POST" })).status, 405);
-  assert.equal(requestContext({ query: { tenant: "hcb", op: "view" }, headers: { "x-lt-role": "underwriter" } }, demoCfg()).tenant, "hcb");
+await t("Data API: tenant and role come from the session; the query and headers cannot change them", async () => {
+  const session = { tenant: "crfcu", role: "underwriter", user: "EMP-101", userName: "T" };
+  const ctx = requestContext({ query: { op: "view", tenant: "hcb", role: "system_admin" }, headers: { "x-lt-role": "system_admin" } }, session);
+  assert.equal(ctx.tenant, "crfcu"); assert.equal(ctx.role, "underwriter"); assert.ok(!("role" in ctx.params) && !("tenant" in ctx.params));
 });
 await t("Data API: page-level role restrictions mirror the UI", async () => {
-  assert.equal((await call({ op: "view", name: "fairness", tenant: "hcb" }, "underwriter")).status, 403);
-  assert.equal((await call({ op: "view", name: "loan", id: someLoan, tenant: "hcb" }, "executive")).status, 403);
-  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "external_examiner")).status, 403);
-  assert.equal((await call({ op: "view", name: "verify", tenant: "hcb" }, "underwriter")).status, 403);
-  assert.equal((await call({ op: "view", name: "overview", tenant: "hcb" }, "underwriter")).status, 200);
+  assert.equal((await call({ op: "view", name: "fairness" }, "underwriter")).status, 403);
+  assert.equal((await call({ op: "view", name: "loan", id: someLoan }, "executive")).status, 403);
+  assert.equal((await call({ op: "view", name: "overview" }, "external_examiner")).status, 403);
+  assert.equal((await call({ op: "view", name: "verify" }, "underwriter")).status, 403);
+  assert.equal((await call({ op: "view", name: "overview" }, "underwriter")).status, 200);
 });
 await t("Data API: monitoring data is read only for roles allowed to see it, and returned loan-level only to protected roles", async () => {
-  const uw = await call({ op: "view", name: "loan", id: someLoan, tenant: "hcb" }, "underwriter");
+  const uw = await call({ op: "view", name: "loan", id: someLoan }, "underwriter");
   assert.equal(uw.status, 200); assert.ok(!calls.includes("monitoring")); assert.ok(!uw.raw.includes('"mon"'));
-  const co = await call({ op: "view", name: "loan", id: someLoan, tenant: "hcb" }, "compliance_officer");
+  const co = await call({ op: "view", name: "loan", id: someLoan }, "compliance_officer");
   assert.equal(co.status, 200); assert.ok(calls.includes("monitoring")); assert.ok(co.body.loan.mon && co.body.loan.mon.cohort);
-  const risk = await call({ op: "view", name: "fairness", tenant: "hcb", tab: "pairs" }, "risk_manager");
+  const risk = await call({ op: "view", name: "fairness", tab: "pairs" }, "risk_manager");
   assert.equal(risk.status, 200); assert.equal(risk.body.pairs.length, 0); assert.ok(risk.body.ai.groups.length > 0);
-  const snap = await call({ op: "snapshot", part: "monitoring", tenant: "hcb" }, "lending_manager");
-  assert.equal(snap.status, 403); assert.ok(!calls.includes("snapshotMonitoring"));
+  // Raw record downloads are gone for every role, monitoring data included.
+  for (const role of ["lending_manager", "compliance_officer"]) for (const part of ["monitoring", "core", "loans", "events", "records"]) {
+    const snap = await call({ op: "snapshot", part, page: "0" }, role);
+    assert.equal(snap.status, 400); assert.equal(snap.body.error, "unknown_op"); assert.equal(calls.length, 0);
+  }
   assert.ok(cachedState.loans.every((l) => l.mon === undefined), "cached state never gains monitoring data");
 });
 await t("Data API: non-finite numbers survive JSON (NaN, Infinity)", async () => {

@@ -10,7 +10,7 @@ export function parseApiKey(token) {
 }
 
 // lookup(prefix) -> { key_id, tenant_id, secret_hash, role, revoked, is_demo } | null
-export async function verifyApiKey(token, lookup, { allowedRoles }) {
+export async function identifyCaller(token, lookup, { allowedRoles }) {
   const parsed = parseApiKey(token);
   if (!parsed) return { ok: false, status: 401, code: "invalid_credentials" };
   const row = await lookup(parsed.prefix);

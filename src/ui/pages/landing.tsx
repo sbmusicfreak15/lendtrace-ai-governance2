@@ -1,18 +1,28 @@
 import { Logo, Icon } from "../components";
+import { demoSignIn, getAuth, refreshAuth, useAuth } from "../auth";
 
-const go = (tour: boolean) => { try { localStorage.setItem("lendtrace.tour", JSON.stringify(tour)); localStorage.setItem("lendtrace.tourStep", "0"); if (tour) { localStorage.setItem("lendtrace.role", '"compliance_officer"'); localStorage.setItem("lendtrace.user", '"EMP-302"'); localStorage.setItem("lendtrace.inst", '"crfcu"'); } } catch { /* ignore */ } location.hash = "#/app"; };
+/** One click into the demo. A visitor who is already signed in keeps their session; the tour starts from the compliance officer. */
+async function go(tour: boolean) {
+  try { localStorage.setItem("lendtrace.tour", JSON.stringify(tour)); localStorage.setItem("lendtrace.tourStep", "0"); } catch { /* ignore */ }
+  await refreshAuth();
+  const { session, demo } = getAuth();
+  try { if (demo && (!session || (tour && session.isDemo))) await demoSignIn({ tenant: "crfcu", role: "compliance_officer" }); }
+  catch { /* the app shows the sign-in page */ }
+  location.hash = "#/app";
+}
 
 export function Landing() {
+  const auth = useAuth();
   return (
     <div className="landing">
-      <header className="l-nav"><a className="brand light" href="#/"><Logo size={30} /><div><strong>LendTrace</strong><span>AI governance for lenders</span></div></a><nav>{[["problem", "Problem"], ["product", "Product"], ["how", "How it works"], ["trust", "Trust"]].map(([id, label]) => <a key={id} href={"#" + id} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{label}</a>)}</nav><button className="btn btn-primary" onClick={() => go(false)}>Launch demo</button></header>
+      <header className="l-nav"><a className="brand light" href="#/"><Logo size={30} /><div><strong>LendTrace</strong><span>AI governance for lenders</span></div></a><nav>{[["problem", "Problem"], ["product", "Product"], ["how", "How it works"], ["trust", "Trust"]].map(([id, label]) => <a key={id} href={"#" + id} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{label}</a>)}<a href="#/docs/api">API</a></nav>{!auth.session && <a className="l-signin" href="#/signin">Sign in</a>}<button className="btn btn-primary" onClick={() => go(false)}>{auth.session ? "Open LendTrace" : "Launch demo"}</button></header>
       <section className="hero">
         <div className="hero-in">
           <div className="eyebrow light">Independent AI governance, audit & fair lending oversight</div>
           <h1>A flight recorder for AI in lending.</h1>
           <p className="lead">LendTrace gives credit unions, community banks and consumer lenders an independent system of record for how AI influenced each decision, how people intervened, which policy applied — and what evidence exists when a decision is challenged.</p>
           <div className="row gap-s wrap"><button className="btn btn-primary btn-lg" onClick={() => go(true)}><Icon name="compass" /> Start the guided demo</button><button className="btn btn-light btn-lg" onClick={() => go(false)}>Explore the workspace</button></div>
-          <p className="hero-note">Demo workspace with 5,000 synthetic applications and ~31,000 hash-chained events. No sign-in. No real data.</p>
+          <p className="hero-note">Demo workspace with 5,000 synthetic applications and ~31,000 hash-chained events. No account needed. No real data.</p>
         </div>
         <div className="hero-card" aria-hidden="true">
           <div className="hc-h"><span>LN-DEMO-1001 • Auto loan</span><span className="hc-ok">Integrity verified</span></div>
@@ -40,7 +50,7 @@ export function Landing() {
           <ul className="qs neutral">{["Synthetic data only — no real borrower information", "Simulated integrations, clearly labeled", "Tamper-evident hashing, not immutable storage", "Not legal advice, not a compliance certification", "A governance and evidence tool — not a replacement for compliance staff, counsel or independent model validation"].map((q) => <li key={q}><Icon name="lock" size={15} />{q}</li>)}</ul></div>
       </section>
       <section className="cta"><h2>See a challenged decision reconstructed in under five minutes.</h2><button className="btn btn-primary btn-lg" onClick={() => go(true)}><Icon name="compass" /> Start the guided demo</button></section>
-      <footer className="l-foot"><Logo size={20} /><span>LendTrace — portfolio prototype. Working name; trademark and domain availability unverified. All institutions, people, vendors and applicants are fictional.</span></footer>
+      <footer className="l-foot"><Logo size={20} /><span>LendTrace — portfolio prototype. Working name; trademark and domain availability unverified. All institutions, people, vendors and applicants are fictional.</span><a href="#/status">Service status</a></footer>
     </div>
   );
 }

@@ -133,7 +133,9 @@ export const MODEL_VERSIONS: ModelVersion[] = [
   { id: "MV-007-10", systemId: "AIS-007", version: "2025.05", deployedAt: D(2025, 5, 1), validation: "validated", validatedAt: D(2025, 4, 20), validator: "Compliance QA", changeSummary: "Initial", outputSemantics: "Text with citations" },
   { id: "MV-011-40", systemId: "AIS-011", version: "4.0", deployedAt: D(2024, 4, 1), validation: "validated", validatedAt: D(2024, 3, 15), validator: "Independent validator (synthetic)", changeSummary: "Baseline", outputSemantics: "Value + confidence band" },
 ];
-export const mvById = (id?: string) => MODEL_VERSIONS.find((m) => m.id === id);
+// The version the simulator reports without registration; kept out of MODEL_VERSIONS (the registry).
+const UNREGISTERED: ModelVersion = { id: "MV-001-26", systemId: "AIS-001", version: "2.6", deployedAt: D(2026, 12, 1), validation: "validation_pending", changeSummary: "Reported by a simulated vendor webhook; not registered", outputSemantics: "Vendor risk score 0–1000 (not registered)" };
+export const mvById = (id?: string) => MODEL_VERSIONS.find((m) => m.id === id) ?? (id === UNREGISTERED.id ? UNREGISTERED : undefined);
 
 export const POLICIES: Policy[] = [
   { id: "POL-CL", name: "Consumer Lending Policy", category: "Consumer lending", appliesTo: ["auto", "personal", "card"], owner: "EMP-201", approvalAuthority: "Board Credit Committee" },

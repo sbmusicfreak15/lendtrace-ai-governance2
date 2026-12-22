@@ -1,36 +1,40 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { apiGet, useView } from "../api";
-import { ViewStatus, LocalActionsNote } from "../view";
+import { ViewStatus } from "../view";
 import { useApp, useRoute, navigate, rangeBounds } from "../ctx";
 import { PageHeader, Card, Table, Btn, Select, Badge, Tabs, KV, Mono, Callout, Restricted, Modal, Field, download, cx, Icon, Empty } from "../components";
-import { OutcomeBadge, LoanLink, ProvBadge, Emp, SimTag, ClassBadge } from "../domain";
+import { OutcomeBadge, LoanLink, ProvBadge, ChainBadge, Emp, SimTag, ClassBadge } from "../domain";
 import { BRANCHES, PRODUCTS, MODEL_VERSIONS, productLabel, branchName, mvById, systemName, empName, REASON_CODES, EMPLOYEES, POLICIES, vendorName, AI_SYSTEMS } from "../../data/reference";
 import { fmtDate, fmtDateTime, fmtMoney, fmtTime, monthKey, fmtPct } from "../../lib/core";
 import { aaAnalysis, AA_LABEL, comparables, loanCoverage, decided, isApproved } from "../../data/analytics";
 import { BASIS_LABEL, type Reconstruction } from "../../data/reconstruct";
 import { loansCsv } from "../../data/reports";
 import { InvestigationModal } from "./shared";
+import { ProposalPanel } from "./approvals";
+import { APPROVAL_HOURS } from "../../data/approvals";
 import { PdfBuilder } from "../../data/pdf";
 import type { AANotice, AIEvent, Loan, Override } from "../../data/types";
 
 export function LoansPage() {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const app = useApp(); const { query } = useRoute();
   const [q, setQ] = useState(query.q ?? "");
   const fv = (k: string) => query[k] ?? "";
   const set = (k: string, v: string) => navigate("/app/loans", { ...query, [k]: v || undefined });
   const bounds = rangeBounds(app.range);
   const [qd, setQd] = useState(q);
   useEffect(() => { const t = setTimeout(() => setQd(q), 250); return () => clearTimeout(t); }, [q]);
-  const params = { ...query, q: qd.trim() || undefined, from: bounds.from };
-  const v = useView<{ rows: any[]; pending: number; firstPending: string | null }>(app.inst, app.role, "loans", params);
+  const filters = { ...query, q: qd.trim() || undefined, from: bounds.from };
+  const fkey = JSON.stringify(filters);
+  const [at, setAt] = useState<{ fkey: string; page: number; sort: { key: string; dir: 1 | -1 } }>({ fkey, page: 0, sort: { key: "date", dir: -1 } });
+  const page = at.fkey === fkey ? at.page : 0; // a changed filter starts at the first page
+  const v = useView<{ rows: any[]; total: number; page: number; pageSize: number; sort: { key: string; dir: 1 | -1 }; pending: number; firstPending: string | null }>(app.inst, app.role, "loans", { ...filters, pg: page, sort: at.sort.key, dir: at.sort.dir });
   const rows = v.data?.rows ?? [];
   const masked = !app.can("view_borrower_detail");
-  const exportCsv = async () => { try { const r = await apiGet<{ csv: string }>({ op: "view", name: "loansCsv", tenant: app.inst, ...params }, app.role); download("lendtrace_applications.csv", r.csv, "text/csv"); } catch (e) { app.toast("Export failed: " + (e as Error).message, "error"); } };
+  const exportCsv = async () => { try { const r = await apiGet<{ csv: string }>({ op: "view", name: "loansCsv", ...filters }); download("lendtrace_applications.csv", r.csv, "text/csv"); } catch (e) { app.toast("Export failed: " + (e as Error).message, "error"); } };
   return (
     <div className="page">
       <PageHeader title="Loan Decision Explorer" sub="Synthetic applications with their AI recommendations, human actions, policy versions, final decisions and notices — kept distinct and linked to ledger evidence."
-        actions={<><Btn icon="download" onClick={exportCsv}>Export CSV</Btn></>} />
-      <LocalActionsNote />
+        actions={app.can("export_reports") && <Btn icon="download" onClick={exportCsv}>Export CSV</Btn>} />
       {(v.data?.pending ?? 0) > 0 && app.can("review_decision") && <Callout tone="info" title={`${v.data!.pending} applications awaiting human review`}>Recorded today on the demo clock. Open one to complete a documented review or override — e.g. <LoanLink id={v.data!.firstPending!} />. <a href="#/app/loans?final=pending">Show all pending</a></Callout>}
       <div className="filters">
         <input className="inp grow" placeholder="Search ID, borrower reference or purpose" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search applications" />
@@ -46,7 +50,7 @@ export function LoansPage() {
       {query.month && <div className="chips"><Badge tone="indigo">Month: {query.month}</Badge></div>}
       {!v.data && <ViewStatus v={v} what="applications" />}
       {v.data && <Card pad={false} sub={v.loading ? "Updating…" : undefined}>
-        <Table rows={rows} rowKey={(l) => l.id} onRow={(l) => navigate(`/app/loans/${l.id}`)} initialSort={{ key: "date", dir: -1 }} rowClass={(l) => (l.final === "pending" ? "row-pending" : undefined)}
+        <Table rows={rows} rowKey={(l) => l.id} onRow={(l) => navigate(`/app/loans/${l.id}`)} server={{ total: v.data.total, page: v.data.page, pageSize: v.data.pageSize, sort: v.data.sort, onChange: (n) => setAt({ fkey, ...n }) }} rowClass={(l) => (l.final === "pending" ? "row-pending" : undefined)}
           cols={[
             { key: "id", label: "Application", render: (l) => <span className="row gap-xs"><Mono>{l.id}</Mono>{l.demo && <Badge tone="violet">demo</Badge>}{l.flags.includes("simulated") && <SimTag />}</span>, sort: (l) => l.id },
             { key: "date", label: "Received", render: (l) => fmtDate(l.appAt), sort: (l) => l.appAt },
@@ -57,7 +61,7 @@ export function LoansPage() {
             { key: "dti", label: "DTI", align: "right", render: (l) => (masked ? "•••" : l.dti + "%"), sort: (l) => l.dti },
             { key: "ai", label: "AI recommendation", render: (l) => <span className="row gap-xs"><OutcomeBadge v={l.aiRec} /><span className="muted xs">v{mvById(l.modelVersionId)?.version}</span></span>, sort: (l) => l.aiRec },
             { key: "human", label: "Human", render: (l) => (l.reviewStatus === "overridden" ? <Badge tone="amber">Overridden</Badge> : l.reviewStatus === "upheld" ? <Badge tone="slate">Upheld</Badge> : <span className="muted xs">{l.final === "pending" ? "Awaiting" : "Not required"}</span>), sort: (l) => l.reviewStatus },
-            { key: "final", label: "Final", render: (l) => <OutcomeBadge v={l.final} />, sort: (l) => l.final },
+            { key: "final", label: "Final", render: (l) => <><OutcomeBadge v={l.final} />{l.awaitingSecond && <> <Badge tone="amber">Second approval</Badge></>}</>, sort: (l) => l.final },
             { key: "policy", label: "Policy", render: (l) => <Mono>{l.policyVersionId}</Mono>, sort: (l) => l.policyVersionId },
             { key: "flags", label: "Flags", render: (l) => <span className="row gap-xs">{l.missing.length > 0 && <Badge tone="red" title={l.missing.join(", ")}>missing evidence</Badge>}{l.exception && <Badge tone="blue">exception</Badge>}{l.flags.some((f) => f.startsWith("override_")) && <Badge tone="amber">override issue</Badge>}</span> },
           ]} />
@@ -67,7 +71,7 @@ export function LoansPage() {
 }
 
 export function LoanDetail({ id }: { id: string }) {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const app = useApp(); const { query } = useRoute();
   const allowed = app.can("view_borrower_detail");
   const v = useView<any>(app.inst, app.role, allowed ? "loan" : null, { id });
   const d = v.data; const l: Loan | undefined = d?.loan;
@@ -84,9 +88,7 @@ export function LoanDetail({ id }: { id: string }) {
   const ov = d.override ?? undefined;
   const pv = d.policyVersion ?? undefined;
   const failed = evs.filter((e) => !e.ok);
-  const local = s.loanById.get(l.id); // the browser copy (with this browser's journaled actions), once loaded
-  const reviewable = l.final === "pending" && (!local || local.final === "pending");
-  const localActions = s.journal.filter((a) => a.payload?.loanId === l.id || evs.some((e) => e.id === a.payload?.eventId)).length;
+  const waiting = d.proposals.some((p: any) => p.status === "open"); const reviewable = l.final === "pending" && !waiting;
   return (
     <div className="page">
       <PageHeader crumbs={[{ label: "Loan Decision Explorer", href: "#/app/loans" }, { label: l.id }]} eyebrow={`${productLabel(l.product)} • ${branchName(l.branch)} • ${l.borrowerRef} (synthetic)`}
@@ -98,18 +100,18 @@ export function LoanDetail({ id }: { id: string }) {
           {app.can("manage_complaints") && <Btn onClick={() => setModal("investigate")}>Open investigation</Btn>}
           <Btn icon="download" onClick={() => exportReconstruction(app, l, d.reconstruction, evs)}>Reconstruction PDF</Btn>
         </>} />
-      {localActions > 0 && <Callout tone="info" title={`${localActions} action${localActions > 1 ? "s" : ""} on this application recorded in this browser`}>{local && local.final !== l.final ? <>Your journaled review set the decision to <strong>{local.final}</strong>. </> : null}This page is computed on the server from the database; actions recorded in this demo stay in this browser's journal until actions move to the server.</Callout>}
       <div className="decision-strip">
         <div><span className="ds-l">AI recommendation</span><OutcomeBadge v={l.aiRec} /><span className="xs muted">{systemName(l.aiSystemId)} v{mvById(l.modelVersionId)?.version}</span></div>
         <Icon name="chevron" />
         <div><span className="ds-l">Policy evaluation</span>{l.policyPass ? <Badge tone="slate">Within policy</Badge> : <Badge tone="amber">Outside policy</Badge>}<span className="xs muted">{l.policyVersionId}</span></div>
         <Icon name="chevron" />
-        <div><span className="ds-l">Human action</span>{l.reviewStatus === "overridden" ? <Badge tone="amber">Overridden {ov ? `${ov.from}→${ov.to}` : ""}</Badge> : l.reviewStatus === "upheld" ? <Badge tone="slate">Upheld</Badge> : <Badge tone="neutral">{l.final === "pending" ? "Awaiting review" : "Not required"}</Badge>}<span className="xs muted">{l.reviewer ? empName(l.reviewer) : ""}</span></div>
+        <div><span className="ds-l">Human action</span>{l.reviewStatus === "overridden" ? <Badge tone="amber">Overridden {ov ? `${ov.from}→${ov.to}` : ""}</Badge> : l.reviewStatus === "upheld" ? <Badge tone="slate">Upheld</Badge> : <Badge tone="neutral">{waiting ? "Awaiting second approval" : l.final === "pending" ? "Awaiting review" : "Not required"}</Badge>}<span className="xs muted">{l.reviewer ? empName(l.reviewer) : ""}</span></div>
         <Icon name="chevron" />
         <div><span className="ds-l">Final decision</span><OutcomeBadge v={l.final} /><span className="xs muted">{l.finalAt ? fmtDate(l.finalAt) : ""}</span></div>
         <Icon name="chevron" />
         <div><span className="ds-l">Notice</span>{aa ? (aa.notice ? <Badge tone={aa.issues.some((i) => i.issue !== "ai_final_differ") ? "amber" : "slate"}>{aa.issues.some((i) => !["ai_final_differ", "pending_notice"].includes(i.issue)) ? "Issues found" : "Issued"}</Badge> : <Badge tone={aa.issues.some((i) => i.issue === "pending_notice") ? "neutral" : "red"}>{aa.issues.some((i) => i.issue === "pending_notice") ? "Pending" : "Missing"}</Badge>) : <Badge tone="neutral">Not required</Badge>}</div>
       </div>
+      <ProposalPanel proposals={d.proposals} />
       {(failed.length > 0 || l.missing.length > 0) && <Callout tone={failed.length ? "danger" : "warn"} title={failed.length ? "Integrity verification failed for part of this record" : "Incomplete audit evidence"}>{failed.length > 0 && <>Ledger record{failed.length > 1 ? "s" : ""} {failed.map((e) => <Mono key={e.id}>{e.id}</Mono>)} no longer match{failed.length > 1 ? "" : "es"} the hash computed at ingestion. </>}{cov.filter((c) => c.status === "missing").map((c) => c.label).join(", ")}{cov.some((c) => c.status === "missing") && " expected but not captured."}</Callout>}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: "timeline", label: "Decision timeline", count: evs.length }, { id: "reconstruct", label: "Reconstruction" }, { id: "facts", label: "Application & factors" }, { id: "policy", label: "Policy in effect" }, { id: "compare", label: "Comparable applications" }, { id: "related", label: "Investigations & alerts", count: complaints.length + alerts.length }]} />
       {tab === "timeline" && <Timeline l={l} evs={evs} cov={cov} />}
@@ -134,22 +136,23 @@ export function LoanDetail({ id }: { id: string }) {
   );
 }
 
+const APPROVAL_LABEL: Record<string, string> = { awaiting_second_approval: "Decision proposed", second_approval_confirmed: "Second approval confirmed", second_approval_declined: "Second approval declined", second_approval_withdrawn: "Proposal withdrawn" };
 const EV_LABEL: Record<string, string> = { application_received: "Application received", document_analysis: "Document analysis (AI)", ai_model_execution: "AI model executed", automated_recommendation: "Pricing recommendation (AI)", policy_evaluation: "Lending policy evaluated", human_review: "Human review completed", human_override: "Human override recorded", exception_approval: "Policy exception approved", final_decision: "Final decision recorded", adverse_action_notice: "Adverse action notice issued", risk_alert: "Risk alert", investigation_finding: "Investigation finding", corrective_action: "Corrective action", record_correction: "Record correction (appended)", user_action: "User action", model_update: "Model update" };
 
 function Timeline({ l, evs, cov }: { l: Loan; evs: AIEvent[]; cov: ReturnType<typeof loanCoverage> }) {
-  const app = useApp(); const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [open, setOpen] = useState<Record<string, boolean>>({});
   const missingItems = cov.filter((c) => c.status === "missing" || c.status === "pending");
   return (
     <Card title="Chronological decision history" sub="Every entry is a preserved ledger record. Expand to inspect evidence. Missing expected events are shown explicitly." actions={<Btn size="sm" kind="ghost" onClick={() => setOpen(Object.fromEntries(evs.map((e) => [e.id, true])))}>Expand all</Btn>}>
       <ol className="tl">
         {evs.map((e) => {
-          const ok = (e as any).ok ?? app.store.verifyOne(e); const isOpen = open[e.id];
+          const ok = e.ok === true; const isOpen = open[e.id];
           return <li key={e.id} className={cx("tl-i", "tl-" + e.type, !ok && "tl-bad")}>
             <div className="tl-dot" />
             <button className="tl-h" onClick={() => setOpen({ ...open, [e.id]: !isOpen })} aria-expanded={!!isOpen}>
               <span className="tl-time">{fmtTime(e.at)}<em>{fmtDate(e.at)}</em></span>
-              <span className="tl-t"><strong>{EV_LABEL[e.type] ?? e.type}</strong><span className="sm">{e.summary}</span></span>
-              <span className="row gap-xs">{!ok && <Badge tone="red">Integrity failed</Badge>}{e.simulated && <SimTag />}<ProvBadge v={e.provenance} /><Icon name={isOpen ? "down" : "chevron"} size={14} /></span>
+              <span className="tl-t"><strong>{APPROVAL_LABEL[e.humanStatus ?? ""] ?? EV_LABEL[e.type] ?? e.type}</strong><span className="sm">{e.summary}</span></span>
+              <span className="row gap-xs">{!ok && <Badge tone="red">Integrity failed</Badge>}{e.simulated && <SimTag />}<ChainBadge e={e} /><ProvBadge v={e.provenance} /><Icon name={isOpen ? "down" : "chevron"} size={14} /></span>
             </button>
             {isOpen && <div className="tl-b"><EventDetail e={e} ok={ok} /></div>}
           </li>;
@@ -171,8 +174,8 @@ export function EventDetail({ e, ok }: { e: AIEvent; ok: boolean }) {
     ["Confidence / score", e.confidence != null ? `${e.confidence} (${e.confidenceDefinition})` : e.confidenceDefinition ? <span className="muted">{e.confidenceDefinition}</span> : "—"],
     ["Policy version", e.policyVersion ?? "—"], ["Human status", e.humanStatus ?? "—"], ["Final decision", e.finalDecision ?? "—"], ["Risk flags", e.riskFlags?.length ? e.riskFlags.join(", ") : "—"],
     ["Supporting evidence", e.evidence?.length ? e.evidence.join("; ") : "—"], ["Provenance", <ProvBadge v={e.provenance} />], ["Coverage", e.coverage], ["Related events", e.related?.join(", ") || "—"], ["Corrects", e.corrects ?? "—"],
-    ["Record hash", <Mono title={e.hash}>{e.hash.slice(0, 24)}…</Mono>], ["Previous hash", <Mono title={e.prevHash}>{e.prevHash.slice(0, 24)}…</Mono>],
-    ["Integrity", ok ? <Badge tone="indigo">Verified — content matches hash</Badge> : <Badge tone="red">Failed — content altered after ingestion</Badge>],
+    ["Hash chain", e.chain === "database" ? `Database ledger, record ${e.ledgerSeq} (user action)` : "Demo history (seeded, chain computed by the application)"], ["Record hash", <Mono title={e.hash}>{e.hash.slice(0, 24)}…</Mono>], ["Previous hash", <Mono title={e.prevHash}>{e.prevHash.slice(0, 24)}…</Mono>],
+    ["Integrity", ok ? <Badge tone="indigo">Verified — content matches hash</Badge> : <Badge tone="red">Failed — content does not match its hash</Badge>],
   ];
   return <KV rows={rows} cols={2} />;
 }
@@ -221,9 +224,8 @@ function Compare({ l }: { l: Loan }) {
   </div>;
 }
 
-export function SideBySide({ a, b, prot, ovs, notices }: { a: Loan; b: Loan; prot: boolean; ovs?: Override[]; notices?: AANotice[] }) {
-  const app = useApp();
-  const O = ovs ?? app.s.overrides, N = notices ?? app.s.notices;
+export function SideBySide({ a, b, prot, ovs, notices }: { a: Loan; b: Loan; prot: boolean; ovs: Override[]; notices: AANotice[] }) {
+  const O = ovs, N = notices;
   const ova = a.overrideId ? O.find((o) => o.id === a.overrideId) : undefined, ovb = b.overrideId ? O.find((o) => o.id === b.overrideId) : undefined;
   const na = a.noticeId ? N.find((n) => n.id === a.noticeId) : undefined, nb = b.noticeId ? N.find((n) => n.id === b.noticeId) : undefined;
   const rows: [string, ReactNode, ReactNode, boolean][] = [
@@ -248,9 +250,10 @@ function ReviewModal({ l, onClose }: { l: Loan; onClose: () => void }) {
   const [reasons, setReasons] = useState<string[]>(l.aiReasonCodes.filter((c) => c.code.startsWith("R")).map((c) => c.code).slice(0, 2));
   const [just, setJust] = useState(""); const [evidence, setEvidence] = useState(""); const [second, setSecond] = useState("");
   const isOverride = (l.aiRec === "approve" && decision === "decline") || (l.aiRec === "decline" && decision === "approve") || l.aiRec === "refer";
-  const me = EMPLOYEES.find((e) => e.id === app.user)!;
-  const needSecond = (decision === "approve" && l.amount > me.approvalLimit) || (decision === "approve" && !l.policyPass && !app.can("approve_exception"));
-  return <Modal open onClose={onClose} wide title={`Human review — ${l.id}`} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={() => { if (app.act("decision.review", { loanId: l.id, decision, reasons: decision === "decline" ? reasons : [], justification: just, evidence: evidence.split("\n").map((x) => x.trim()).filter(Boolean), secondApprover: second || undefined }, isOverride ? "Override recorded with justification; AI recommendation preserved" : "Review recorded")) onClose(); }}>Record {isOverride ? "override" : "review"}</Btn></>}>
+  const me = EMPLOYEES.find((e) => e.id === app.user) ?? { approvalLimit: 0 }; // no authority on record: needs a second approver
+  const noLimit = !EMPLOYEES.some((e) => e.id === app.user);
+  const needSecond = noLimit || (decision === "approve" && l.amount > me.approvalLimit) || (decision === "approve" && !l.policyPass && !app.can("approve_exception"));
+  return <Modal open onClose={onClose} wide title={`Human review — ${l.id}`} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={async () => { if (await app.act("decision.review", { loanId: l.id, decision, reasons: decision === "decline" ? reasons : [], justification: just, evidence: evidence.split("\n").map((x) => x.trim()).filter(Boolean), secondApprover: (needSecond && second) || undefined }, needSecond ? "Sent for second approval. The application stays pending until it is confirmed." : isOverride ? "Override recorded with justification; AI recommendation preserved" : "Review recorded")) onClose(); }}>{needSecond ? "Send for second approval" : `Record ${isOverride ? "override" : "review"}`}</Btn></>}>
     <Callout tone="info">The AI recommendation (<strong>{l.aiRec}</strong>, {systemName(l.aiSystemId)} v{mvById(l.modelVersionId)?.version}) is preserved and cannot be edited or deleted. Your action is appended to the ledger as a new linked event. {!l.policyPass && <strong> This application is outside policy {l.policyVersionId}: {l.checks.filter((c) => !c.pass).map((c) => `${c.label} (${c.value} vs ${c.limit})`).join("; ")}.</strong>}</Callout>
     <div className="grid-2">
       <Field label="Decision" req><Select value={decision} onChange={(v) => setDecision(v as any)} options={[{ value: "approve", label: "Approve" }, { value: "decline", label: "Decline" }]} /></Field>
@@ -259,13 +262,13 @@ function ReviewModal({ l, onClose }: { l: Loan; onClose: () => void }) {
     {decision === "decline" && <Field label="Principal decline reasons (must be supported by the file)" req><div className="checks">{Object.entries(REASON_CODES).filter(([k]) => k.startsWith("R")).map(([k, v]) => <label key={k} className="check"><input type="checkbox" checked={reasons.includes(k)} onChange={(e) => setReasons(e.target.checked ? [...reasons, k] : reasons.filter((x) => x !== k))} />{k} — {v}</label>)}</div></Field>}
     <Field label={isOverride || decision === "decline" ? "Documented justification (required)" : "Review note (optional)"} req={isOverride || decision === "decline"} hint="Reference verifiable facts (documents, verifications, policy sections). Minimum 25 characters and 5 words."><textarea className="inp" rows={4} value={just} onChange={(e) => setJust(e.target.value)} placeholder="e.g. Verified 24 months of on-time rent (VOR on file); recalculated DTI 41% within policy." /></Field>
     <Field label="Supporting evidence references (one per line)"><textarea className="inp" rows={2} value={evidence} onChange={(e) => setEvidence(e.target.value)} placeholder="VOR document (synthetic ref)" /></Field>
-    {needSecond && <Field label="Secondary approver (required)" req hint={l.amount > me.approvalLimit ? `Amount ${fmtMoney(l.amount)} exceeds your authority (${fmtMoney(me.approvalLimit)}).` : "Approving outside policy requires a lending manager's exception approval."}><Select value={second} onChange={setSecond} options={[{ value: "", label: "Select a lending manager" }, ...EMPLOYEES.filter((e) => e.role === "lending_manager" && e.id !== app.user).map((e) => ({ value: e.id, label: `${e.name} (authority ${fmtMoney(e.approvalLimit)})` }))]} /></Field>}
+    {needSecond && <Field label="Secondary approver (required)" req hint={(noLimit ? "You have no approval limit on record, so every decision needs a second approver." : l.amount > me.approvalLimit ? `Amount ${fmtMoney(l.amount)} exceeds your authority (${fmtMoney(me.approvalLimit)}).` : "Approving outside policy requires a lending manager's exception approval.") + ` This is a proposal: it becomes final only when this person confirms it from their own session, within ${APPROVAL_HOURS} hours.${noLimit ? " No signed-in account has an approval limit on record yet, so nobody can confirm it until one does." : ""}`}><Select value={second} onChange={setSecond} options={[{ value: "", label: "Select a lending manager" }, ...EMPLOYEES.filter((e) => e.role === "lending_manager" && e.id !== app.user && e.approvalLimit >= l.amount).map((e) => ({ value: e.id, label: `${e.name} (authority ${fmtMoney(e.approvalLimit)})` }))]} /></Field>}
   </Modal>;
 }
 
 function CorrectionModal({ evs, onClose }: { evs: AIEvent[]; onClose: () => void }) {
   const app = useApp(); const [eid, setEid] = useState(evs[evs.length - 1]?.id ?? ""); const [field, setField] = useState("reasonCodes"); const [val, setVal] = useState(""); const [reason, setReason] = useState("");
-  return <Modal open onClose={onClose} title="Append a record correction" footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={() => { if (app.act("record.correct", { eventId: eid, field, newValue: val, reason }, "Correction appended; original record unchanged")) onClose(); }}>Append correction</Btn></>}>
+  return <Modal open onClose={onClose} title="Append a record correction" footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={async () => { if (await app.act("record.correct", { eventId: eid, field, newValue: val, reason }, "Correction appended; original record unchanged")) onClose(); }}>Append correction</Btn></>}>
     <Callout tone="info">Historical records cannot be edited. A correction is a new, hash-chained event that references the original. Both remain visible.</Callout>
     <Field label="Record to correct"><Select value={eid} onChange={setEid} options={evs.map((e) => ({ value: e.id, label: `${e.id} — ${e.type}` }))} /></Field>
     <Field label="Field"><Select value={field} onChange={setField} options={["reasonCodes", "finalDecision", "recommendation", "policyVersion", "evidence", "summary"].map((x) => ({ value: x, label: x }))} /></Field>
@@ -275,12 +278,12 @@ function CorrectionModal({ evs, onClose }: { evs: AIEvent[]; onClose: () => void
 }
 
 async function exportReconstruction(app: ReturnType<typeof useApp>, l: Loan, rec: Reconstruction, evsIn: (AIEvent & { ok: boolean })[]) {
-  const b = await new PdfBuilder(`Decision Reconstruction — ${l.id}`, `${productLabel(l.product)} • generated from preserved evidence`, { generatedAt: fmtDateTime(Date.now()), generatedBy: empName(app.user), institution: "Synthetic demo institution", classification: "Confidential — internal" }).init();
+  const b = await new PdfBuilder(`Decision Reconstruction — ${l.id}`, `${productLabel(l.product)} • generated from preserved evidence`, { generatedAt: fmtDateTime(Date.now()), generatedBy: app.userName, institution: "Synthetic demo institution", classification: "Confidential — internal" }).init();
   b.h1("Summary"); b.callout(rec.summary, rec.missing.length || rec.integrity.failed.length ? "warn" : "info");
   for (const sec of rec.sections) { b.h1(sec.title); b.table(["Basis", "Statement"], sec.items.map((i) => [BASIS_LABEL[i.basis], i.text + (i.ref ? ` [${i.ref}]` : "")]), [22, 78]); }
   const evs = evsIn.slice().sort((x, y) => x.at - y.at);
   b.h1("Ledger records"); b.table(["Event", "Time", "Type", "Hash (prefix)", "Integrity"], evs.map((e) => [e.id, fmtDateTime(e.at), e.type, e.hash.slice(0, 16), e.ok ? "Verified" : "FAILED"]), [14, 20, 22, 26, 12]);
   const out = await b.save(); download(`LendTrace_Reconstruction_${l.id}.pdf`, out.bytes as BlobPart, "application/pdf");
-  if (app.can("export_reports")) app.act("report.generated", { report: "reconstruction", title: `Decision reconstruction ${l.id}`, format: "pdf" });
+  if (app.can("export_reports")) void app.act("report.generated", { report: "reconstruction", format: "pdf", subject: l.id, contentHash: out.contentHash });
 }
 export { decided };

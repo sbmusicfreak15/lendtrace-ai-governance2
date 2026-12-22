@@ -44,6 +44,19 @@ export function config() {
   };
 }
 
+// The one origin sign-in may return to. It comes from configuration (LT_PUBLIC_ORIGIN) or, on the production
+// deployment, from Vercel's own system variable; never from a request header. Null when it is not known.
+export function publicOrigin(e = process.env) {
+  const raw = e.LT_PUBLIC_ORIGIN || (e.VERCEL_ENV === "production" && e.VERCEL_PROJECT_PRODUCTION_URL ? "https://" + e.VERCEL_PROJECT_PRODUCTION_URL : "");
+  if (!raw) return null;
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.username || u.password || (u.pathname !== "/" && u.pathname !== "") || u.search || u.hash) return null;
+  const local = !e.VERCEL && u.protocol === "http:" && isLocalHostname(u.hostname);
+  return u.protocol === "https:" || local ? u.origin : null;
+}
+export const isLocalHostname = (h) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+
 // Webhook signing keys, by Elli-SubscriptionId. Live: LT_ENCOMPASS_SIGNING_KEYS = {"<subscriptionId>": ["key1", "key2"]}
 // (two keys allow rotation). Mock: one key derived from the master key for the mock subscription.
 export function signingKeysFor(subscriptionId, deriveMockKey) {

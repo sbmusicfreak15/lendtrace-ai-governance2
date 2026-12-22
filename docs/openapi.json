@@ -1,0 +1,3725 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "LendTrace API",
+    "version": "1.0.0",
+    "summary": "Send lending evidence to LendTrace and read it back with its integrity status.",
+    "description": "Portfolio prototype. Send synthetic data only: do not send real borrower information. The API records and returns evidence; it does not decide whether a lending decision was lawful."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "The LendTrace deployment that serves this document"
+    }
+  ],
+  "security": [
+    {
+      "apiKey": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Events",
+      "description": "Append events to your institution's ledger and read them back"
+    },
+    {
+      "name": "Integrity",
+      "description": "Check the hash chain and its signed checkpoints"
+    },
+    {
+      "name": "Evidence",
+      "description": "Everything recorded about one application"
+    },
+    {
+      "name": "Connector",
+      "description": "State of the Encompass connector"
+    },
+    {
+      "name": "Keys",
+      "description": "Inspect the calling key and administer your institution's keys"
+    },
+    {
+      "name": "Reference",
+      "description": "Machine-readable descriptions. No key needed"
+    }
+  ],
+  "paths": {
+    "/v1/events": {
+      "post": {
+        "operationId": "ingestEvents",
+        "tags": [
+          "Events"
+        ],
+        "summary": "Send events",
+        "description": "Appends up to 500 events. Valid events are stored even when others in the request are rejected, so check results.rejected. Sending the same event twice is safe: an id already in the ledger is reported as a duplicate and not added again.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "A unique value per logical request, such as a UUID. Repeating the request with the same key and body within 24 hours returns the original response; the same key with a different body is refused with 409. Only 202 responses are remembered.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7e]+$"
+            },
+            "example": "7b0c2f6e-5d2a-4f3b-9f59-1f0f0f2d7a55"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestRequest"
+              },
+              "example": {
+                "events": [
+                  {
+                    "eventId": "LOS-90001",
+                    "eventType": "final_decision",
+                    "occurredAt": "2026-11-30T18:22:00Z",
+                    "sourceSystem": "LOS",
+                    "sourceRecordId": "FD-90001",
+                    "actor": "EMP-101",
+                    "actorRole": "underwriter",
+                    "department": "Consumer Lending",
+                    "loanId": "LN-DEMO-1001",
+                    "finalDecision": "declined",
+                    "reasonCodes": [
+                      "R01"
+                    ],
+                    "policyVersion": "POL-CL-3.2"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "events:write",
+        "responses": {
+          "202": {
+            "description": "At least one event was accepted or was already stored",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              },
+              "idempotency-replayed": {
+                "$ref": "#/components/headers/IdempotencyReplayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResult"
+                },
+                "example": {
+                  "requestId": "req_5f2c9a1b7d3e4f60",
+                  "schema": "lendtrace.event.v1",
+                  "received": 1,
+                  "appended": 1,
+                  "duplicates": 0,
+                  "rejected": 0,
+                  "results": {
+                    "accepted": [
+                      {
+                        "index": 0,
+                        "sourceEventId": "LOS-90001",
+                        "id": "api:aaaabbbbccccddddaaaabbbbccccdddd",
+                        "sequence": 42,
+                        "hash": "9a1e7d5c3b2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b5a7f9e2d4c6b8a0f1e3d",
+                        "duplicate": false,
+                        "matchesStored": true
+                      }
+                    ],
+                    "rejected": []
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "description": "The Idempotency-Key was used before with a different body. Code: idempotency_key_reused",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "idempotency_key_reused",
+                    "message": "This Idempotency-Key was already used with a different request body",
+                    "requestId": "req_5f2c9a1b7d3e4f60"
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "Every event failed validation and nothing was stored. Code: all_events_rejected",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "all_events_rejected",
+                    "message": "None of the 1 event(s) passed validation; nothing was stored",
+                    "requestId": "req_5f2c9a1b7d3e4f60",
+                    "details": [
+                      {
+                        "index": 0,
+                        "field": "finalDecision",
+                        "message": "finalDecision is required for final_decision events"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listEvents",
+        "tags": [
+          "Events"
+        ],
+        "summary": "List events",
+        "description": "Pages through your ledger in sequence order. Pages stay stable while events are being added: nothing is repeated or skipped. A cursor works only with the key's institution, order and filters it was issued for; it does not expire. To follow the ledger, read with order=asc and keep requesting the latest nextCursor.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only this event type",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "application_received",
+                "ai_model_execution",
+                "document_analysis",
+                "automated_recommendation",
+                "human_review",
+                "human_override",
+                "policy_evaluation",
+                "exception_approval",
+                "final_decision",
+                "adverse_action_notice",
+                "compliance_ai_interaction",
+                "model_update",
+                "vendor_approval",
+                "risk_alert",
+                "investigation_finding",
+                "corrective_action",
+                "unauthorized_ai_alert",
+                "record_correction",
+                "user_action",
+                "workspace_reset"
+              ]
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Only events that arrived this way",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "encompass",
+                "api",
+                "app",
+                "selftest"
+              ]
+            }
+          },
+          {
+            "name": "subjectRef",
+            "in": "query",
+            "description": "Only events about this application",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "occurredFrom",
+            "in": "query",
+            "description": "Only events that happened at or after this time",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "occurredTo",
+            "in": "query",
+            "description": "Only events that happened before this time",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Sort order by ledger sequence: desc is newest first",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "nextCursor from the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "events:read",
+        "responses": {
+          "200": {
+            "description": "One page of events",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                },
+                "example": {
+                  "events": [
+                    {
+                      "id": "api:aaaabbbbccccddddaaaabbbbccccdddd",
+                      "sequence": 42,
+                      "type": "final_decision",
+                      "occurredAt": "2026-11-30T18:22:00.000Z",
+                      "recordedAt": "2026-12-01T09:14:07.512Z",
+                      "source": "api",
+                      "subjectRef": "LN-DEMO-1001",
+                      "payload": {
+                        "eventId": "LOS-90001",
+                        "type": "final_decision",
+                        "at": 1796062920000,
+                        "sourceSystem": "LOS",
+                        "sourceRecordId": "FD-90001",
+                        "actor": "EMP-101",
+                        "actorRole": "underwriter",
+                        "department": "Consumer Lending",
+                        "loanId": "LN-DEMO-1001",
+                        "finalDecision": "declined",
+                        "reasonCodes": [
+                          "R01"
+                        ],
+                        "policyVersion": "POL-CL-3.2",
+                        "confidence": null,
+                        "schema": "lendtrace.event.v1"
+                      },
+                      "encryptedFields": [
+                        "summary"
+                      ],
+                      "previousHash": "5c3f0b8f6f0d6f4c0a51d3a4a2b7c9e1f0d2c4b6a8e0f1d3c5b7a9e8f6d4c2b0",
+                      "hash": "9a1e7d5c3b2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b5a7f9e2d4c6b8a0f1e3d",
+                      "hashVersion": 2
+                    }
+                  ],
+                  "page": {
+                    "order": "desc",
+                    "limit": 50,
+                    "hasMore": false,
+                    "nextCursor": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/events/{eventId}": {
+      "get": {
+        "operationId": "getEvent",
+        "tags": [
+          "Events"
+        ],
+        "summary": "Get one event",
+        "description": "Returns one ledger entry by its ledger id.",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Ledger id: results.accepted[].id when you sent it, or id in a list",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "example": "api:aaaabbbbccccddddaaaabbbbccccdddd"
+          }
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "events:read",
+        "responses": {
+          "200": {
+            "description": "The event",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventEnvelope"
+                },
+                "example": {
+                  "event": {
+                    "id": "api:aaaabbbbccccddddaaaabbbbccccdddd",
+                    "sequence": 42,
+                    "type": "final_decision",
+                    "occurredAt": "2026-11-30T18:22:00.000Z",
+                    "recordedAt": "2026-12-01T09:14:07.512Z",
+                    "source": "api",
+                    "subjectRef": "LN-DEMO-1001",
+                    "payload": {
+                      "eventId": "LOS-90001",
+                      "type": "final_decision",
+                      "at": 1796062920000,
+                      "sourceSystem": "LOS",
+                      "sourceRecordId": "FD-90001",
+                      "actor": "EMP-101",
+                      "actorRole": "underwriter",
+                      "department": "Consumer Lending",
+                      "loanId": "LN-DEMO-1001",
+                      "finalDecision": "declined",
+                      "reasonCodes": [
+                        "R01"
+                      ],
+                      "policyVersion": "POL-CL-3.2",
+                      "confidence": null,
+                      "schema": "lendtrace.event.v1"
+                    },
+                    "encryptedFields": [
+                      "summary"
+                    ],
+                    "previousHash": "5c3f0b8f6f0d6f4c0a51d3a4a2b7c9e1f0d2c4b6a8e0f1d3c5b7a9e8f6d4c2b0",
+                    "hash": "9a1e7d5c3b2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b5a7f9e2d4c6b8a0f1e3d",
+                    "hashVersion": 2
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/chain/verification": {
+      "get": {
+        "operationId": "verifyChain",
+        "tags": [
+          "Integrity"
+        ],
+        "summary": "Verify the hash chain",
+        "description": "Recomputes every hash and link in your institution's ledger and checks every signed checkpoint. On a very large ledger use mode=incremental, which recomputes only the events after the newest good signed checkpoint and relies on the scheduled passes (lastFullPass) for older ones. Your institution may make 10 of these requests a minute, shared with evidence packages, and run one at a time. This is tamper evidence, not proof that the recorded facts are true.",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "description": "What to recompute",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "full",
+                "incremental"
+              ],
+              "default": "full"
+            }
+          }
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "chain:read",
+        "responses": {
+          "200": {
+            "description": "Result of the check. A broken chain is also a 200: read verification.ok",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChainVerification"
+                },
+                "example": {
+                  "verifiedAt": "2026-12-01T09:15:00.000Z",
+                  "verification": {
+                    "ok": true,
+                    "mode": "full",
+                    "fromSequence": 1,
+                    "eventsChecked": 42,
+                    "headSequence": 42,
+                    "headHash": "9a1e7d5c3b2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b5a7f9e2d4c6b8a0f1e3d",
+                    "firstBadSequence": null,
+                    "reason": null
+                  },
+                  "lastFullPass": {
+                    "completedAt": "2026-12-01T06:20:31.000Z",
+                    "throughSequence": 40
+                  },
+                  "checkpoint": {
+                    "sequence": 40,
+                    "hash": "5c3f0b8f6f0d6f4c0a51d3a4a2b7c9e1f0d2c4b6a8e0f1d3c5b7a9e8f6d4c2b0",
+                    "createdAt": "2026-12-01T06:15:02.101Z",
+                    "signatureValid": true,
+                    "matchesChain": true
+                  },
+                  "checkpoints": {
+                    "count": 12,
+                    "all": true,
+                    "failedCount": 0,
+                    "failed": [],
+                    "reviewedCount": 0,
+                    "reviewed": []
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/chain/checkpoint": {
+      "get": {
+        "operationId": "getCheckpoint",
+        "tags": [
+          "Integrity"
+        ],
+        "summary": "Get the latest checkpoint",
+        "description": "Checks the newest signed checkpoints and returns the latest one, without rechecking the chain. A checkpoint is written within seconds of every write, and by the daily job if one is missing.",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "chain:read",
+        "responses": {
+          "200": {
+            "description": "Latest checkpoint and how far the ledger has moved since",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointStatus"
+                },
+                "example": {
+                  "checkpoint": {
+                    "sequence": 40,
+                    "hash": "5c3f0b8f6f0d6f4c0a51d3a4a2b7c9e1f0d2c4b6a8e0f1d3c5b7a9e8f6d4c2b0",
+                    "createdAt": "2026-12-01T06:15:02.101Z",
+                    "signatureValid": true,
+                    "matchesChain": true
+                  },
+                  "checkpoints": {
+                    "count": 12,
+                    "all": true,
+                    "failedCount": 0,
+                    "failed": [],
+                    "reviewedCount": 0,
+                    "reviewed": []
+                  },
+                  "headSequence": 42,
+                  "eventsSinceCheckpoint": 2
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/subjects/{subjectRef}/evidence": {
+      "get": {
+        "operationId": "getEvidence",
+        "tags": [
+          "Evidence"
+        ],
+        "summary": "Get an evidence package",
+        "description": "Collects what the server ledger holds about one application: events, chain status, connector receipts, known gaps, audit trail and legal hold. Each export is written to the audit trail. Your institution may make 10 of these requests a minute, shared with chain verification, and run one at a time.",
+        "parameters": [
+          {
+            "name": "subjectRef",
+            "in": "path",
+            "required": true,
+            "description": "The loanId you sent, or the pseudonym of an Encompass loan. Percent-encode it",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "example": "LN-DEMO-1001"
+          }
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "evidence:read",
+        "responses": {
+          "200": {
+            "description": "The package and its checksum",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidencePackage"
+                },
+                "example": {
+                  "package": {
+                    "format": "lendtrace.evidence.v1",
+                    "tenant": "crfcu",
+                    "subjectRef": "LN-DEMO-1001",
+                    "generatedAt": "2026-12-01T09:16:00.000Z",
+                    "generatedBy": "key:aaaa1111bbbb",
+                    "requestId": "req_5f2c9a1b7d3e4f60",
+                    "asOfSequence": 42,
+                    "eventCount": 1,
+                    "truncated": false,
+                    "events": [
+                      {
+                        "id": "api:aaaabbbbccccddddaaaabbbbccccdddd",
+                        "sequence": 42,
+                        "type": "final_decision",
+                        "occurredAt": "2026-11-30T18:22:00.000Z",
+                        "recordedAt": "2026-12-01T09:14:07.512Z",
+                        "source": "api",
+                        "subjectRef": "LN-DEMO-1001",
+                        "payload": {
+                          "eventId": "LOS-90001",
+                          "type": "final_decision",
+                          "at": 1796062920000,
+                          "sourceSystem": "LOS",
+                          "sourceRecordId": "FD-90001",
+                          "actor": "EMP-101",
+                          "actorRole": "underwriter",
+                          "department": "Consumer Lending",
+                          "loanId": "LN-DEMO-1001",
+                          "finalDecision": "declined",
+                          "reasonCodes": [
+                            "R01"
+                          ],
+                          "policyVersion": "POL-CL-3.2",
+                          "confidence": null,
+                          "schema": "lendtrace.event.v1"
+                        },
+                        "encryptedFields": [
+                          "summary"
+                        ],
+                        "previousHash": "5c3f0b8f6f0d6f4c0a51d3a4a2b7c9e1f0d2c4b6a8e0f1d3c5b7a9e8f6d4c2b0",
+                        "hash": "9a1e7d5c3b2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b5a7f9e2d4c6b8a0f1e3d",
+                        "hashVersion": 2
+                      }
+                    ],
+                    "integrity": {
+                      "verification": {
+                        "ok": true,
+                        "mode": "full",
+                        "fromSequence": 1,
+                        "eventsChecked": 42,
+                        "headSequence": 42,
+                        "headHash": "9a1e7d5c3b2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b5a7f9e2d4c6b8a0f1e3d",
+                        "firstBadSequence": null,
+                        "reason": null
+                      },
+                      "lastFullPass": {
+                        "completedAt": "2026-12-01T06:20:31.000Z",
+                        "throughSequence": 40
+                      },
+                      "checkpoint": {
+                        "sequence": 40,
+                        "hash": "5c3f0b8f6f0d6f4c0a51d3a4a2b7c9e1f0d2c4b6a8e0f1d3c5b7a9e8f6d4c2b0",
+                        "createdAt": "2026-12-01T06:15:02.101Z",
+                        "signatureValid": true,
+                        "matchesChain": true
+                      },
+                      "checkpoints": {
+                        "count": 12,
+                        "all": true,
+                        "failedCount": 0,
+                        "failed": [],
+                        "reviewedCount": 0,
+                        "reviewed": []
+                      }
+                    },
+                    "connector": {
+                      "receipts": [],
+                      "jobs": []
+                    },
+                    "auditTrail": [],
+                    "legalHold": {
+                      "active": false,
+                      "since": null
+                    },
+                    "limitations": [
+                      "Lists what LendTrace received for this subject. A missing record does not show that something did not happen."
+                    ]
+                  },
+                  "sha256": "5c3f0b8f6f0d6f4c0a51d3a4a2b7c9e1f0d2c4b6a8e0f1d3c5b7a9e8f6d4c2b0"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/connector": {
+      "get": {
+        "operationId": "getConnector",
+        "tags": [
+          "Connector"
+        ],
+        "summary": "Get connector status",
+        "description": "Shows whether the Encompass connector is on and what is waiting or stuck for your institution.",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "connector:read",
+        "responses": {
+          "200": {
+            "description": "Connector status",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorStatus"
+                },
+                "example": {
+                  "mode": "mock",
+                  "enabled": true,
+                  "enabledByDeployment": true,
+                  "enabledInDatabase": true,
+                  "jobs": {
+                    "queued": 0,
+                    "processing": 0,
+                    "retry": 0,
+                    "done": 12,
+                    "dead": 1
+                  },
+                  "deadLetters": 1,
+                  "receipts": {
+                    "count": 13,
+                    "lastReceivedAt": "2026-12-01T08:59:10.000Z"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/key": {
+      "get": {
+        "operationId": "getKey",
+        "tags": [
+          "Keys"
+        ],
+        "summary": "Inspect the calling key",
+        "description": "Returns the institution, role, scopes and limit of the key you call with. Works with any valid key, so it is a good first request.",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "none",
+        "responses": {
+          "200": {
+            "description": "The calling key",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyIntrospection"
+                },
+                "example": {
+                  "keyId": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10",
+                  "prefix": "aaaa1111bbbb",
+                  "tenant": "crfcu",
+                  "role": "integration",
+                  "scopes": [
+                    "events:write"
+                  ],
+                  "label": "LOS feed",
+                  "isDemo": false,
+                  "createdAt": "2026-12-01T09:00:00.000Z",
+                  "expiresAt": null,
+                  "lastUsedAt": null,
+                  "rotated": false,
+                  "rateLimit": {
+                    "requests": 120,
+                    "windowSeconds": 60
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/keys": {
+      "get": {
+        "operationId": "listKeys",
+        "tags": [
+          "Keys"
+        ],
+        "summary": "List API keys",
+        "description": "Lists your institution's keys. Secrets and hashes are never returned.",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "keys:admin",
+        "responses": {
+          "200": {
+            "description": "Keys",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyList"
+                },
+                "example": {
+                  "keys": [
+                    {
+                      "keyId": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10",
+                      "prefix": "aaaa1111bbbb",
+                      "role": "integration",
+                      "label": "LOS feed",
+                      "isDemo": false,
+                      "status": "active",
+                      "rateLimitPerMinute": null,
+                      "createdAt": "2026-12-01T09:00:00.000Z",
+                      "createdBy": "key:bbbb2222cccc",
+                      "lastUsedAt": null,
+                      "expiresAt": null,
+                      "revokedAt": null,
+                      "revokedBy": null,
+                      "rotatedFrom": null,
+                      "rotatedTo": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createKey",
+        "tags": [
+          "Keys"
+        ],
+        "summary": "Create an API key",
+        "description": "Returns the new key once. Store it in a secrets manager: it cannot be shown again. An institution can have 50 active keys. Idempotency-Key is refused here, because replaying a response would mean storing the secret.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKeyRequest"
+              },
+              "example": {
+                "role": "integration",
+                "label": "LOS feed",
+                "expiresInDays": 365
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "keys:admin",
+        "responses": {
+          "201": {
+            "description": "The new key",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedKey"
+                },
+                "example": {
+                  "key": {
+                    "keyId": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10",
+                    "prefix": "aaaa1111bbbb",
+                    "role": "integration",
+                    "label": "LOS feed",
+                    "isDemo": false,
+                    "status": "active",
+                    "rateLimitPerMinute": null,
+                    "createdAt": "2026-12-01T09:00:00.000Z",
+                    "createdBy": "key:bbbb2222cccc",
+                    "lastUsedAt": null,
+                    "expiresAt": "2027-12-01T09:00:00.000Z",
+                    "revokedAt": null,
+                    "revokedBy": null,
+                    "rotatedFrom": null,
+                    "rotatedTo": null
+                  },
+                  "secret": "lt_aaaa1111bbbb_0000000000000000000000000000000000000000000000000000000000000000"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "description": "Too many active keys. Code: key_limit_reached",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "key_limit_reached",
+                    "message": "This institution already has 50 active keys; revoke one first",
+                    "requestId": "req_5f2c9a1b7d3e4f60"
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/keys/{keyId}/rotate": {
+      "post": {
+        "operationId": "rotateKey",
+        "tags": [
+          "Keys"
+        ],
+        "summary": "Rotate an API key",
+        "description": "Issues a successor with the same role, label, limit and lifetime. The old key keeps working for the overlap (24 hours unless you say otherwise), then stops. Both share one rate limit. A key can be rotated once; rotate the successor next time.",
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "description": "Key id from the list",
+            "schema": {
+              "type": "string"
+            },
+            "example": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateKeyRequest"
+              },
+              "example": {
+                "overlapSeconds": 86400
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "keys:admin",
+        "responses": {
+          "201": {
+            "description": "The successor and the retiring key",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedKey"
+                },
+                "example": {
+                  "key": {
+                    "keyId": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10",
+                    "prefix": "aaaa1111bbbb",
+                    "role": "integration",
+                    "label": "LOS feed",
+                    "isDemo": false,
+                    "status": "active",
+                    "rateLimitPerMinute": null,
+                    "createdAt": "2026-12-01T09:00:00.000Z",
+                    "createdBy": "key:bbbb2222cccc",
+                    "lastUsedAt": null,
+                    "expiresAt": null,
+                    "revokedAt": null,
+                    "revokedBy": null,
+                    "rotatedFrom": "7d1f7c52-98aa-4f0e-8a3b-2f9d0c5e6b11",
+                    "rotatedTo": null
+                  },
+                  "secret": "lt_aaaa1111bbbb_0000000000000000000000000000000000000000000000000000000000000000",
+                  "previousKey": {
+                    "keyId": "7d1f7c52-98aa-4f0e-8a3b-2f9d0c5e6b11",
+                    "prefix": "0a1b2c3d4e5f",
+                    "role": "integration",
+                    "label": "LOS feed",
+                    "isDemo": false,
+                    "status": "retiring",
+                    "rateLimitPerMinute": null,
+                    "createdAt": "2026-12-01T09:00:00.000Z",
+                    "createdBy": "key:bbbb2222cccc",
+                    "lastUsedAt": null,
+                    "expiresAt": "2026-12-02T09:00:00.000Z",
+                    "revokedAt": null,
+                    "revokedBy": null,
+                    "rotatedFrom": null,
+                    "rotatedTo": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "description": "The key cannot be rotated. Codes: key_not_active, key_already_rotated, key_limit_reached (50 active keys: use overlapSeconds 0, which replaces the key at once, or revoke one)",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "key_already_rotated",
+                    "message": "This key already has a successor; rotate the successor instead",
+                    "requestId": "req_5f2c9a1b7d3e4f60"
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/keys/{keyId}/revoke": {
+      "post": {
+        "operationId": "revokeKey",
+        "tags": [
+          "Keys"
+        ],
+        "summary": "Revoke an API key",
+        "description": "Stops the key at once. Revoking a revoked key changes nothing. A key can revoke itself.",
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "description": "Key id from the list",
+            "schema": {
+              "type": "string"
+            },
+            "example": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeKeyRequest"
+              },
+              "example": {}
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "x-required-scope": "keys:admin",
+        "responses": {
+          "200": {
+            "description": "The revoked key",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedKey"
+                },
+                "example": {
+                  "key": {
+                    "keyId": "0b8f5a1e-3c52-4a77-9d53-6c1c2f1f7a10",
+                    "prefix": "aaaa1111bbbb",
+                    "role": "integration",
+                    "label": "LOS feed",
+                    "isDemo": false,
+                    "status": "revoked",
+                    "rateLimitPerMinute": null,
+                    "createdAt": "2026-12-01T09:00:00.000Z",
+                    "createdBy": "key:bbbb2222cccc",
+                    "lastUsedAt": null,
+                    "expiresAt": null,
+                    "revokedAt": "2026-12-01T10:00:00.000Z",
+                    "revokedBy": "key:bbbb2222cccc",
+                    "rotatedFrom": null,
+                    "rotatedTo": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/schema": {
+      "get": {
+        "operationId": "getEventSchema",
+        "tags": [
+          "Reference"
+        ],
+        "summary": "Get the event schema",
+        "description": "Event types, fields and registered AI systems. Also available at /api/schema.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The event schema",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "ratelimit-limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "ratelimit-remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "ratelimit-reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventSchema"
+                },
+                "example": {
+                  "schema": "lendtrace.event.v1",
+                  "eventTypes": [
+                    "final_decision"
+                  ],
+                  "fields": [
+                    {
+                      "name": "eventType",
+                      "required": true,
+                      "type": "enum",
+                      "note": "One of EVENT_TYPES"
+                    }
+                  ],
+                  "registeredSystems": {
+                    "AIS-001": [
+                      "2.3",
+                      "2.4",
+                      "2.5"
+                    ]
+                  },
+                  "notes": [
+                    "confidence values are rejected unless confidenceDefinition is supplied"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "tags": [
+          "Reference"
+        ],
+        "summary": "Get this document",
+        "description": "The OpenAPI 3.1 description of the API.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI document",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "openapi",
+                    "info",
+                    "paths"
+                  ],
+                  "properties": {
+                    "openapi": {
+                      "type": "string"
+                    },
+                    "info": {
+                      "type": "object"
+                    },
+                    "paths": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "lt_<prefix>_<secret>",
+        "description": "Per-institution API key. The key decides the institution and the role; a request cannot name another institution."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "description": "Every error from this API has this shape.",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "message",
+              "requestId"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "Stable machine-readable code. Branch on this, not on the message"
+              },
+              "message": {
+                "type": "string",
+                "description": "Explanation for a person. The wording may change"
+              },
+              "requestId": {
+                "type": "string",
+                "description": "Quote this when you report a problem. Same value as the x-request-id header"
+              },
+              "details": {
+                "type": "array",
+                "description": "Field-level problems, when there are any",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "field",
+                    "message"
+                  ],
+                  "properties": {
+                    "index": {
+                      "type": "integer",
+                      "description": "Position of the event in the request, for ingestion errors"
+                    },
+                    "field": {
+                      "type": "string",
+                      "description": "The field, parameter or event property. Empty when the problem is the whole value"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "What is wrong with it"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "EventInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventType",
+          "occurredAt",
+          "sourceSystem",
+          "sourceRecordId",
+          "actor",
+          "actorRole",
+          "department"
+        ],
+        "properties": {
+          "eventId": {
+            "type": "string",
+            "description": "Id of this event in your systems. Must be unique within its sourceSystem: a repeated id is treated as the same event",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "eventType": {
+            "type": "string",
+            "enum": [
+              "application_received",
+              "ai_model_execution",
+              "document_analysis",
+              "automated_recommendation",
+              "human_review",
+              "human_override",
+              "policy_evaluation",
+              "exception_approval",
+              "final_decision",
+              "adverse_action_notice",
+              "compliance_ai_interaction",
+              "model_update",
+              "vendor_approval",
+              "risk_alert",
+              "investigation_finding",
+              "corrective_action",
+              "unauthorized_ai_alert"
+            ],
+            "description": "What happened. The current list is also at /v1/schema"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 200,
+            "description": "When it happened in the source system: RFC 3339 with a time zone, at most five minutes in the future"
+          },
+          "sourceSystem": {
+            "type": "string",
+            "description": "Originating system name",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "sourceRecordId": {
+            "type": "string",
+            "description": "Identifier in the source system",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "actor": {
+            "type": "string",
+            "description": "Employee id or system identity",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "actorRole": {
+            "type": "string",
+            "description": "Role of the actor (underwriter, system, ai_system, ...)",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "department": {
+            "type": "string",
+            "description": "Business department",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "loanId": {
+            "type": "string",
+            "description": "Related application id (required for loan decision event types)",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "systemId": {
+            "type": "string",
+            "description": "AI system id from the inventory (required for AI event types)",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "modelVersion": {
+            "type": "string",
+            "description": "Model version string; must be registered for the system",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "recommendation": {
+            "type": "string",
+            "description": "Original recommendation",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "finalDecision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "declined",
+              "counteroffer",
+              "withdrawn"
+            ],
+            "description": "Required for final_decision events"
+          },
+          "reasonCodes": {
+            "type": "array",
+            "description": "Reason codes supplied by the source",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "confidence": {
+            "type": "number",
+            "description": "Only if provided by source; requires confidenceDefinition"
+          },
+          "confidenceDefinition": {
+            "type": "string",
+            "description": "What the confidence value means",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "policyVersion": {
+            "type": "string",
+            "description": "Applicable policy version id",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": "string",
+            "description": "Human-readable description. Encrypted before it is stored and never returned by this API",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        },
+        "description": "One observed event. loanId is also required for loan decision event types, systemId for AI event types, and confidenceDefinition whenever confidence is sent. systemId and modelVersion must be registered (see /v1/schema)."
+      },
+      "IngestRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/EventInput"
+            },
+            "description": "1 to 500 events"
+          }
+        }
+      },
+      "IngestResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requestId",
+          "schema",
+          "received",
+          "appended",
+          "duplicates",
+          "rejected",
+          "results"
+        ],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "description": "Request id. In a replayed response this is the id of the original request"
+          },
+          "schema": {
+            "type": "string",
+            "description": "Event schema version"
+          },
+          "received": {
+            "type": "integer",
+            "description": "Events in the request"
+          },
+          "appended": {
+            "type": "integer",
+            "description": "Events added to the ledger by this request"
+          },
+          "duplicates": {
+            "type": "integer",
+            "description": "Events whose id was already in the ledger"
+          },
+          "rejected": {
+            "type": "integer",
+            "description": "Events that failed validation and were not stored"
+          },
+          "results": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "accepted",
+              "rejected"
+            ],
+            "properties": {
+              "accepted": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "index",
+                    "sourceEventId",
+                    "id",
+                    "sequence",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "index": {
+                      "type": "integer",
+                      "description": "Position in the request"
+                    },
+                    "sourceEventId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Your eventId"
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "The event's id in the LendTrace ledger; use it with GET /v1/events/{eventId}"
+                    },
+                    "sequence": {
+                      "type": "integer",
+                      "description": "Position in your institution's ledger",
+                      "minimum": 1
+                    },
+                    "hash": {
+                      "type": "string",
+                      "description": "Hash of the ledger entry. Left out together with matchesStored",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "duplicate": {
+                      "type": "boolean",
+                      "description": "True when this id was already stored; nothing was added"
+                    },
+                    "matchesStored": {
+                      "type": "boolean",
+                      "description": "False when a duplicate id arrived with different content (the encrypted summary is not compared). The first version is kept: send a correction as a new event with a new eventId. Left out for a duplicate when the key has no events:read scope and did not send the original, because the answer would reveal stored content. The institution's audit trail records the conflict either way"
+                    }
+                  }
+                }
+              },
+              "rejected": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "index",
+                    "sourceEventId",
+                    "errors"
+                  ],
+                  "properties": {
+                    "index": {
+                      "type": "integer",
+                      "description": "Position in the request"
+                    },
+                    "sourceEventId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Your eventId"
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "field",
+                          "message"
+                        ],
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "description": "Field name"
+                          },
+                          "message": {
+                            "type": "string",
+                            "description": "What is wrong"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "sequence",
+          "type",
+          "occurredAt",
+          "recordedAt",
+          "source",
+          "subjectRef",
+          "payload",
+          "encryptedFields",
+          "previousHash",
+          "hash",
+          "hashVersion"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Ledger id of the event"
+          },
+          "sequence": {
+            "type": "integer",
+            "description": "Position in your institution's ledger, starting at 1 with no gaps",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "description": "Event type",
+            "enum": [
+              "application_received",
+              "ai_model_execution",
+              "document_analysis",
+              "automated_recommendation",
+              "human_review",
+              "human_override",
+              "policy_evaluation",
+              "exception_approval",
+              "final_decision",
+              "adverse_action_notice",
+              "compliance_ai_interaction",
+              "model_update",
+              "vendor_approval",
+              "risk_alert",
+              "investigation_finding",
+              "corrective_action",
+              "unauthorized_ai_alert",
+              "record_correction",
+              "user_action",
+              "workspace_reset"
+            ]
+          },
+          "occurredAt": {
+            "type": "string",
+            "description": "When it happened in the source system",
+            "format": "date-time"
+          },
+          "recordedAt": {
+            "type": "string",
+            "description": "When LendTrace appended it",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "description": "How it reached LendTrace",
+            "enum": [
+              "encompass",
+              "api",
+              "app",
+              "selftest"
+            ]
+          },
+          "subjectRef": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The application the event is about: your loanId, or a pseudonym for Encompass loans"
+          },
+          "payload": {
+            "type": "object",
+            "description": "The event as stored, without encrypted fields. Its properties depend on the source and event type. For actions people took in the app (source app) it says which action it was, by whom and with which hashes; what they wrote is not returned (contentWithheld)",
+            "additionalProperties": true
+          },
+          "encryptedFields": {
+            "type": "array",
+            "description": "Names of fields stored encrypted and left out of payload",
+            "items": {
+              "type": "string"
+            }
+          },
+          "previousHash": {
+            "type": "string",
+            "description": "Hash of the entry before it (64 zeros for the first)",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "hash": {
+            "type": "string",
+            "description": "SHA-256 computed by the database over this entry and previousHash",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "hashVersion": {
+            "type": "integer",
+            "description": "What the hash covers. 2: everything above, including recordedAt. 1: events stored before version 2 existed; recordedAt is not covered",
+            "enum": [
+              1,
+              2
+            ]
+          }
+        }
+      },
+      "EventPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events",
+          "page"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "description": "Events in sequence order",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "page": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "order",
+              "limit",
+              "hasMore",
+              "nextCursor"
+            ],
+            "properties": {
+              "order": {
+                "type": "string",
+                "description": "Sort order used",
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              },
+              "limit": {
+                "type": "integer",
+                "description": "Page size used"
+              },
+              "hasMore": {
+                "type": "boolean",
+                "description": "True when more matching events existed at the time of the request"
+              },
+              "nextCursor": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Pass as cursor to continue. With order=asc it is also set on the last page, so you can poll it for new events"
+              }
+            }
+          }
+        }
+      },
+      "EventEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event"
+        ],
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/Event"
+          }
+        }
+      },
+      "Verification": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "mode",
+          "fromSequence",
+          "eventsChecked",
+          "headSequence",
+          "headHash",
+          "firstBadSequence",
+          "reason"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "True when every event checked matched its hash and link, and every signed checkpoint still holds. fromSequence says which events were checked"
+          },
+          "mode": {
+            "type": "string",
+            "description": "full: every event was recomputed now. incremental: only events after the newest good signed checkpoint were; an edit to an older event that leaves its stored hash alone is not seen",
+            "enum": [
+              "full",
+              "incremental"
+            ]
+          },
+          "fromSequence": {
+            "type": "integer",
+            "description": "First event that was recomputed",
+            "minimum": 1
+          },
+          "eventsChecked": {
+            "type": "integer",
+            "description": "Entries checked"
+          },
+          "headSequence": {
+            "type": "integer",
+            "description": "Last sequence that verified"
+          },
+          "headHash": {
+            "type": "string",
+            "description": "Hash at headSequence",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "firstBadSequence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "First entry, or checkpoint position, that failed"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed"
+          }
+        }
+      },
+      "Checkpoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sequence",
+          "hash",
+          "createdAt",
+          "signatureValid",
+          "matchesChain"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "description": "Ledger position the checkpoint covers"
+          },
+          "hash": {
+            "type": "string",
+            "description": "Chain hash at that position",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "When it was written",
+            "format": "date-time"
+          },
+          "signatureValid": {
+            "type": "boolean",
+            "description": "True when the checkpoint's MAC verifies with LendTrace's key, which is never stored in the database"
+          },
+          "matchesChain": {
+            "type": "boolean",
+            "description": "True when the ledger still has this hash at this position"
+          }
+        }
+      },
+      "Checkpoints": {
+        "type": "object",
+        "description": "Signed checkpoints, not only the latest. One is written after every write",
+        "additionalProperties": false,
+        "required": [
+          "count",
+          "all",
+          "failedCount",
+          "failed",
+          "reviewedCount",
+          "reviewed"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "Checkpoints this check looked at"
+          },
+          "all": {
+            "type": "boolean",
+            "description": "True when that is every checkpoint there is. An incremental check, and the checkpoint route, look at the newest 500"
+          },
+          "failedCount": {
+            "type": "integer",
+            "description": "Checkpoints that no longer match and have not been reviewed. Verification fails while there are any"
+          },
+          "failed": {
+            "type": "array",
+            "description": "Their positions, the first 100",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "reviewedCount": {
+            "type": "integer",
+            "description": "Failed checkpoints closed by the owner after an investigation"
+          },
+          "reviewed": {
+            "type": "array",
+            "description": "Their positions, the last 100",
+            "items": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "FullPass": {
+        "type": "object",
+        "description": "The scheduled job re-verifies every event in passes that can take several days on a large ledger. This is the last pass that finished without a failure",
+        "additionalProperties": false,
+        "required": [
+          "completedAt",
+          "throughSequence"
+        ],
+        "properties": {
+          "completedAt": {
+            "type": "string",
+            "description": "When the pass ended",
+            "format": "date-time"
+          },
+          "throughSequence": {
+            "type": "integer",
+            "description": "Last event it covered"
+          }
+        }
+      },
+      "ChainVerification": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "verifiedAt",
+          "verification",
+          "lastFullPass",
+          "checkpoint",
+          "checkpoints"
+        ],
+        "properties": {
+          "verifiedAt": {
+            "type": "string",
+            "description": "When the check ran",
+            "format": "date-time"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/Verification"
+          },
+          "lastFullPass": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FullPass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last complete scheduled pass, or null"
+          },
+          "checkpoint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Checkpoint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest signed checkpoint, or null when none has been written yet"
+          },
+          "checkpoints": {
+            "$ref": "#/components/schemas/Checkpoints"
+          }
+        }
+      },
+      "CheckpointStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "checkpoint",
+          "checkpoints",
+          "headSequence",
+          "eventsSinceCheckpoint"
+        ],
+        "properties": {
+          "checkpoint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Checkpoint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest signed checkpoint, or null when none has been written yet"
+          },
+          "checkpoints": {
+            "$ref": "#/components/schemas/Checkpoints"
+          },
+          "headSequence": {
+            "type": "integer",
+            "description": "Current end of the ledger"
+          },
+          "eventsSinceCheckpoint": {
+            "type": "integer",
+            "description": "Entries the checkpoint does not cover yet"
+          }
+        }
+      },
+      "EvidencePackage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "package",
+          "sha256"
+        ],
+        "properties": {
+          "package": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "format",
+              "tenant",
+              "subjectRef",
+              "generatedAt",
+              "generatedBy",
+              "requestId",
+              "asOfSequence",
+              "eventCount",
+              "truncated",
+              "events",
+              "integrity",
+              "connector",
+              "auditTrail",
+              "legalHold",
+              "limitations"
+            ],
+            "properties": {
+              "format": {
+                "type": "string",
+                "description": "Package format",
+                "const": "lendtrace.evidence.v1"
+              },
+              "tenant": {
+                "type": "string",
+                "description": "Your institution's id"
+              },
+              "subjectRef": {
+                "type": "string",
+                "description": "The subject requested"
+              },
+              "generatedAt": {
+                "type": "string",
+                "description": "When it was generated",
+                "format": "date-time"
+              },
+              "generatedBy": {
+                "type": "string",
+                "description": "The API key prefix that asked for it"
+              },
+              "requestId": {
+                "type": "string",
+                "description": "Request id"
+              },
+              "asOfSequence": {
+                "type": "integer",
+                "description": "Ledger position the package was read at"
+              },
+              "eventCount": {
+                "type": "integer",
+                "description": "Ledger events about the subject"
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "True when only the first events are included (at most 500, or 3 MB); list the rest with GET /v1/events?subjectRef="
+              },
+              "events": {
+                "type": "array",
+                "description": "Oldest first",
+                "items": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              },
+              "integrity": {
+                "type": "object",
+                "description": "State of the whole chain when the package was made",
+                "additionalProperties": false,
+                "required": [
+                  "verification",
+                  "lastFullPass",
+                  "checkpoint",
+                  "checkpoints"
+                ],
+                "properties": {
+                  "verification": {
+                    "$ref": "#/components/schemas/Verification"
+                  },
+                  "lastFullPass": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/FullPass"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "checkpoint": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Checkpoint"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "checkpoints": {
+                    "$ref": "#/components/schemas/Checkpoints"
+                  }
+                }
+              },
+              "connector": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "receipts",
+                  "jobs"
+                ],
+                "properties": {
+                  "receipts": {
+                    "type": "array",
+                    "description": "Notifications received (up to 200)",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "eventId",
+                        "type",
+                        "eventTime",
+                        "receivedAt",
+                        "source"
+                      ],
+                      "properties": {
+                        "eventId": {
+                          "type": "string",
+                          "description": "Notification id"
+                        },
+                        "type": {
+                          "type": "string",
+                          "description": "Notification type"
+                        },
+                        "eventTime": {
+                          "type": "string",
+                          "description": "When the source sent it",
+                          "format": "date-time"
+                        },
+                        "receivedAt": {
+                          "type": "string",
+                          "description": "When LendTrace received it",
+                          "format": "date-time"
+                        },
+                        "source": {
+                          "type": "string",
+                          "description": "webhook, reconcile or mock"
+                        }
+                      }
+                    }
+                  },
+                  "jobs": {
+                    "type": "array",
+                    "description": "Processing of those notifications (up to 200)",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "receiptEventId",
+                        "status",
+                        "attempts",
+                        "updatedAt",
+                        "gaps"
+                      ],
+                      "properties": {
+                        "receiptEventId": {
+                          "type": "string",
+                          "description": "Notification id"
+                        },
+                        "status": {
+                          "type": "string",
+                          "description": "Processing status"
+                        },
+                        "attempts": {
+                          "type": "integer",
+                          "description": "Attempts so far"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "description": "Last change",
+                          "format": "date-time"
+                        },
+                        "gaps": {
+                          "type": "array",
+                          "description": "Evidence the source did not supply",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "field",
+                              "message"
+                            ],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "description": "Field"
+                              },
+                              "message": {
+                                "type": "string",
+                                "description": "What was not supplied"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "auditTrail": {
+                "type": "array",
+                "description": "Ingest decisions about the subject and earlier exports of its evidence (up to 200)",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "at",
+                    "channel",
+                    "decision",
+                    "reason"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "string",
+                      "description": "When",
+                      "format": "date-time"
+                    },
+                    "channel": {
+                      "type": "string",
+                      "description": "Channel"
+                    },
+                    "decision": {
+                      "type": "string",
+                      "description": "Outcome"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "Reason"
+                    }
+                  }
+                }
+              },
+              "legalHold": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "active",
+                  "since"
+                ],
+                "properties": {
+                  "active": {
+                    "type": "boolean",
+                    "description": "True while a legal hold covers the subject"
+                  },
+                  "since": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Start of the oldest active hold",
+                    "format": "date-time"
+                  }
+                }
+              },
+              "limitations": {
+                "type": "array",
+                "description": "What the package does not show",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 of the package object serialized as RFC 8785 canonical JSON. Detects accidental changes to a saved copy; it is not a signature",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "KeyIntrospection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "keyId",
+          "prefix",
+          "tenant",
+          "role",
+          "scopes",
+          "label",
+          "isDemo",
+          "createdAt",
+          "expiresAt",
+          "lastUsedAt",
+          "rotated",
+          "rateLimit"
+        ],
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "description": "Key id",
+            "format": "uuid"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Public part of the key"
+          },
+          "tenant": {
+            "type": "string",
+            "description": "Institution the key belongs to"
+          },
+          "role": {
+            "type": "string",
+            "description": "Role",
+            "enum": [
+              "integration",
+              "reader",
+              "system_admin"
+            ]
+          },
+          "scopes": {
+            "type": "array",
+            "description": "What the role may do",
+            "items": {
+              "type": "string"
+            }
+          },
+          "label": {
+            "type": "string",
+            "description": "Label given at creation"
+          },
+          "isDemo": {
+            "type": "boolean",
+            "description": "True for a demo key"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Created",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it stops working, or null",
+            "format": "date-time"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Previous use, updated at most once a minute",
+            "format": "date-time"
+          },
+          "rotated": {
+            "type": "boolean",
+            "description": "True when a successor exists: switch to it before expiresAt"
+          },
+          "rateLimit": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requests",
+              "windowSeconds"
+            ],
+            "properties": {
+              "requests": {
+                "type": "integer",
+                "description": "Requests allowed per window"
+              },
+              "windowSeconds": {
+                "type": "integer",
+                "description": "Window length"
+              }
+            }
+          }
+        }
+      },
+      "ConnectorStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "enabled",
+          "enabledByDeployment",
+          "enabledInDatabase",
+          "jobs",
+          "deadLetters",
+          "receipts"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "description": "mock uses synthetic data only",
+            "enum": [
+              "mock",
+              "live"
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "True when both switches are on"
+          },
+          "enabledByDeployment": {
+            "type": "boolean",
+            "description": "Deployment switch"
+          },
+          "enabledInDatabase": {
+            "type": "boolean",
+            "description": "Database switch (global and institution)"
+          },
+          "jobs": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "queued",
+              "processing",
+              "retry",
+              "done",
+              "dead"
+            ],
+            "properties": {
+              "queued": {
+                "type": "integer",
+                "description": "Waiting"
+              },
+              "processing": {
+                "type": "integer",
+                "description": "In progress"
+              },
+              "retry": {
+                "type": "integer",
+                "description": "Failed, will be retried"
+              },
+              "done": {
+                "type": "integer",
+                "description": "Finished"
+              },
+              "dead": {
+                "type": "integer",
+                "description": "Gave up"
+              }
+            }
+          },
+          "deadLetters": {
+            "type": "integer",
+            "description": "Notifications that need attention"
+          },
+          "receipts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "count",
+              "lastReceivedAt"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "description": "Notifications received"
+              },
+              "lastReceivedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Most recent",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      },
+      "EventSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "eventTypes",
+          "fields",
+          "registeredSystems",
+          "notes"
+        ],
+        "properties": {
+          "schema": {
+            "type": "string",
+            "description": "Schema version"
+          },
+          "eventTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "required",
+                "type",
+                "note"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "Field"
+                },
+                "required": {
+                  "type": "boolean",
+                  "description": "Required"
+                },
+                "type": {
+                  "type": "string",
+                  "description": "Type"
+                },
+                "note": {
+                  "type": "string",
+                  "description": "Meaning"
+                }
+              }
+            }
+          },
+          "registeredSystems": {
+            "type": "object",
+            "description": "AI system id to its registered model versions (empty: any version)",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ApiKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "keyId",
+          "prefix",
+          "role",
+          "label",
+          "isDemo",
+          "status",
+          "rateLimitPerMinute",
+          "createdAt",
+          "createdBy",
+          "lastUsedAt",
+          "expiresAt",
+          "revokedAt",
+          "revokedBy",
+          "rotatedFrom",
+          "rotatedTo"
+        ],
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "description": "Key id",
+            "format": "uuid"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Public part of the key: lt_<prefix>_…"
+          },
+          "role": {
+            "type": "string",
+            "description": "Role",
+            "enum": [
+              "integration",
+              "reader",
+              "system_admin"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "Label"
+          },
+          "isDemo": {
+            "type": "boolean",
+            "description": "Demo key"
+          },
+          "status": {
+            "type": "string",
+            "description": "retiring means a successor exists and this key works until expiresAt",
+            "enum": [
+              "active",
+              "retiring",
+              "expired",
+              "revoked"
+            ]
+          },
+          "rateLimitPerMinute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Own limit, or null for the default"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Created",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who created it"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last use, updated at most once a minute",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it stops working, or null",
+            "format": "date-time"
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Revoked",
+            "format": "date-time"
+          },
+          "revokedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who revoked it"
+          },
+          "rotatedFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Key this one replaces",
+            "format": "uuid"
+          },
+          "rotatedTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Successor",
+            "format": "uuid"
+          }
+        }
+      },
+      "ApiKeyList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "description": "Newest first, including revoked and expired keys",
+            "items": {
+              "$ref": "#/components/schemas/ApiKey"
+            }
+          }
+        }
+      },
+      "CreateKeyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "label"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "What the key may do",
+            "enum": [
+              "integration",
+              "reader",
+              "system_admin"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "Where the key is used",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "rateLimitPerMinute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Own request limit; omit for the default of 120",
+            "minimum": 1,
+            "maximum": 6000
+          },
+          "expiresInDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Lifetime; omit for no expiry",
+            "minimum": 1,
+            "maximum": 730
+          }
+        }
+      },
+      "CreatedKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "secret"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKey"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The complete API key. Shown once: only its hash is stored",
+            "pattern": "^lt_[0-9a-f]{12}_[0-9a-f]{64}$"
+          }
+        }
+      },
+      "RotateKeyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "overlapSeconds": {
+            "type": "integer",
+            "description": "How long the old key keeps working, from 0 (stops now) to 604800 (7 days)",
+            "minimum": 0,
+            "maximum": 604800,
+            "default": 86400
+          }
+        }
+      },
+      "RotatedKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "secret",
+          "previousKey"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKey"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The new API key. Shown once: only its hash is stored",
+            "pattern": "^lt_[0-9a-f]{12}_[0-9a-f]{64}$"
+          },
+          "previousKey": {
+            "$ref": "#/components/schemas/ApiKey"
+          }
+        }
+      },
+      "RevokeKeyRequest": {
+        "type": "object",
+        "description": "Empty object, or no body at all",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "RevokedKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKey"
+          }
+        }
+      }
+    },
+    "headers": {
+      "RequestId": {
+        "description": "Id of this request; also in every error body",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RateLimitLimit": {
+        "description": "Requests allowed in the window that applied",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimitRemaining": {
+        "description": "Requests left in that window",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimitReset": {
+        "description": "Seconds until that window ends",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RetryAfter": {
+        "description": "Seconds to wait before retrying",
+        "required": true,
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "IdempotencyReplayed": {
+        "description": "true when this is the stored response to an earlier identical request. Sent when the request had an Idempotency-Key",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ]
+        }
+      },
+      "Allow": {
+        "description": "Methods this path accepts",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "WwwAuthenticate": {
+        "description": "Authentication scheme",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "The request is malformed. Codes: invalid_request, invalid_parameter, invalid_path, invalid_cursor, invalid_json, invalid_encoding, duplicate_key, forbidden_key, too_deep, invalid_idempotency_key, idempotency_not_supported",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "invalid_parameter",
+                "message": "A query or path parameter is not valid",
+                "requestId": "req_5f2c9a1b7d3e4f60",
+                "details": [
+                  {
+                    "field": "limit",
+                    "message": "Must be a whole number from 1 to 100"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "No usable API key. Codes: authentication_required, invalid_credentials, credential_revoked (also used for expired keys)",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          },
+          "www-authenticate": {
+            "$ref": "#/components/headers/WwwAuthenticate"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "invalid_credentials",
+                "message": "The API key is not valid",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The key's role does not include the scope this operation needs. Code: insufficient_scope",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "insufficient_scope",
+                "message": "This key's role does not include the scope events:read",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Nothing with this id in your institution. The answer is the same when it exists in another institution. Code: not_found",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "not_found",
+                "message": "No event with this id in your institution's ledger",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "MethodNotAllowed": {
+        "description": "The path exists but not with this method. Code: method_not_allowed",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          },
+          "allow": {
+            "$ref": "#/components/headers/Allow"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "method_not_allowed",
+                "message": "Use GET",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "Codes: payload_too_large (over 512 KB, or 4 KB for key administration), too_many_events (over 500)",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "too_many_events",
+                "message": "Send at most 500 events per request",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "The Content-Type is not application/json. Code: unsupported_media_type",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "unsupported_media_type",
+                "message": "Content-Type must be application/json",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Over a rate limit. Code: rate_limited",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          },
+          "retry-after": {
+            "$ref": "#/components/headers/RetryAfter"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "rate_limited",
+                "message": "Too many requests. Wait for the number of seconds in Retry-After",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Unexpected failure. Code: internal_error",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "internal_error",
+                "message": "Something went wrong. Quote the request id if you report it",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "The database is unreachable or the request took too long. Codes: service_unavailable, ledger_too_large (a full verification did not fit into one request)",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          },
+          "ratelimit-limit": {
+            "$ref": "#/components/headers/RateLimitLimit"
+          },
+          "ratelimit-remaining": {
+            "$ref": "#/components/headers/RateLimitRemaining"
+          },
+          "ratelimit-reset": {
+            "$ref": "#/components/headers/RateLimitReset"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": {
+                "code": "service_unavailable",
+                "message": "The service is temporarily unavailable. Retry after a short wait",
+                "requestId": "req_5f2c9a1b7d3e4f60"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

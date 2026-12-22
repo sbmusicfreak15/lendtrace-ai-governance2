@@ -18,7 +18,7 @@ Six questions the product must answer:
 2. How is AI influencing decisions? → Loan Decision Explorer, Overview, Model Risk.
 3. Are decisions consistent with institutional policy? → Policy Management, policy evaluations per loan.
 4. When, why and how do humans intervene? → Human Oversight.
-5. Are there potentially discriminatory or concerning patterns? → Fair Lending Intelligence, Adverse Action Review.
+5. Do outcomes differ between groups in ways that need review? → Fair Lending Intelligence, Adverse Action Review.
 6. Can historical decisions be reconstructed from preserved evidence? → Decision reconstruction, evidence packages, integrity verification.
 
 ## 3. Users and primary jobs
@@ -42,7 +42,7 @@ Decision:
 
 - **Client**: React 19 + TypeScript, bundled with esbuild, hand-built design system (CSS variables), custom SVG charts, hash router.
 - **Domain layer** (`src/data`): pure TypeScript, deterministic, framework-free; the same modules run in Node tests.
-- **Persistence**: deterministic seeded base dataset (regenerated identically on every load) + an **append-only action journal** persisted in the browser (localStorage), replayed on load. Every user action becomes a linked, hash-chained ledger event. This is clearly labeled in the UI as single-browser demo persistence, not a multi-user database.
+- **Persistence**: deterministic seeded base dataset (regenerated identically on every load) + an **append-only action journal** persisted in the browser (localStorage), replayed on load. Every user action becomes a linked, hash-chained ledger event. This is clearly labeled in the UI as single-browser demo persistence, not a multi-user database. *(Superseded: actions are now recorded on the server, see [ACTIONS.md](ACTIONS.md).)*
 - **Server**: Vercel serverless functions (`/api/health`, `/api/schema`, `/api/ingest`) using the same event-schema validator as the client; ingestion enforces a role/permission check server-side and returns validation results plus SHA-256 hashes. The API is stateless by design in the prototype (documented).
 - **Exports**: PDF (pdf-lib) and CSV generated client-side from the current filtered data.
 

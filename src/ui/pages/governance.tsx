@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { useView } from "../api";
+import { ViewStatus } from "../view";
 import { useApp, useRoute, navigate } from "../ctx";
 import { PageHeader, Card, Table, Btn, Select, Badge, Callout, Mono, KV, Field, Drawer, Modal, Stat, Tabs, Empty } from "../components";
 import { RiskBadge, StatusBadge, Emp } from "../domain";
@@ -7,8 +9,10 @@ import { fmtDate, fmtDateTime, DEMO_NOW, DAY, fmtNum } from "../../lib/core";
 import type { AISystem, PolicyVersion, Vendor } from "../../data/types";
 
 // ---------------- AI inventory ----------------
+interface InventoryData { aiSystems: AISystem[]; vendors: Vendor[]; events: Record<string, number> }
 export function InventoryPage() {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const app = useApp(); const { query } = useRoute();
+  const v = useView<InventoryData>(app.inst, app.role, "inventory"); const s: InventoryData = v.data ?? { aiSystems: [], vendors: [], events: {} };
   const [q, setQ] = useState(""); const [reg, setReg] = useState(false);
   const risk = query.risk ?? ""; const status = query.status ?? ""; const dept = query.dept ?? "";
   const rows = s.aiSystems.filter((x) => (!risk || x.risk === risk) && (!status || x.status === status) && (!dept || x.department === dept) && (!q || (x.name + x.id + x.purpose).toLowerCase().includes(q.toLowerCase())));
@@ -18,10 +22,11 @@ export function InventoryPage() {
     for (const m of MODEL_VERSIONS.filter((v) => !v.retiredAt)) { if (m.validation === "validation_expired") out.push({ sys: m.systemId, text: `${systemName(m.systemId)} v${m.version}: validation expired`, tone: "red" }); if (m.validation === "conditional") out.push({ sys: m.systemId, text: `${systemName(m.systemId)} v${m.version}: conditional approval — fairness re-test outstanding`, tone: "amber" }); }
     for (const a of s.aiSystems) { const v = s.vendors.find((x) => x.id === a.vendorId); if (a.status === "pending_review" || a.status === "draft") out.push({ sys: a.id, text: `${a.name}: ${a.status.replace(/_/g, " ")} — not approved for use`, tone: "amber" }); if (v && v.documents.some((d) => d.status === "expired" || d.status === "missing") && (a.risk === "high" || a.risk === "critical")) out.push({ sys: a.id, text: `${a.name}: vendor ${v.name} has expired or missing documentation`, tone: "amber" }); }
     return out;
-  }, [s]);
+  }, [v.data]);
   return (
     <div className="page">
       <PageHeader title="AI System Inventory" sub="Centralized registry of AI systems: purpose, approved and prohibited uses, owners, risk tier, oversight requirements, validation and vendor status." actions={app.can("register_ai_system") ? <Btn kind="primary" icon="plus" onClick={() => setReg(true)}>Register AI system</Btn> : undefined} />
+      {!v.data && <ViewStatus v={v} what="the AI inventory" />}
       <div className="kpis kpis-5">
         {(["critical", "high", "moderate", "low"] as const).map((r) => <Stat key={r} label={`${r[0].toUpperCase() + r.slice(1)} risk`} value={s.aiSystems.filter((x) => x.risk === r).length} onClick={() => navigate("/app/inventory", { risk: r })} tone={r === "critical" ? "danger" : undefined} />)}
         <Stat label="Not approved for use" value={s.aiSystems.filter((x) => x.status !== "approved").length} sub="draft, pending, restricted, suspended" tone="warn" onClick={() => navigate("/app/inventory", { status: "pending_review" })} />
@@ -38,18 +43,18 @@ export function InventoryPage() {
           cols={[{ key: "id", label: "ID", render: (x) => <Mono>{x.id}</Mono>, sort: (x) => x.id }, { key: "n", label: "System", render: (x) => <div><strong>{x.name}</strong><div className="xs muted ell">{x.purpose}</div></div>, sort: (x) => x.name, width: "30%" }, { key: "v", label: "Vendor", render: (x) => vendorName(x.vendorId) }, { key: "d", label: "Department", render: (x) => x.department },
             { key: "r", label: "Risk", render: (x) => <RiskBadge v={x.risk} />, sort: (x) => ["low", "moderate", "high", "critical"].indexOf(x.risk) }, { key: "s", label: "Status", render: (x) => <StatusBadge v={x.status} /> }, { key: "ver", label: "Versions", render: (x) => MODEL_VERSIONS.filter((m) => m.systemId === x.id).map((m) => m.version).join(", ") || "—" }, { key: "i", label: "Integration", render: (x) => <span className="xs">{x.integration.replace(/_/g, " ")}</span> }]} />
       </Card>
-      <Drawer open={!!sel} onClose={() => navigate("/app/inventory", { ...query, id: undefined })} title={sel?.name ?? ""} sub={sel ? `${sel.id} • ${vendorName(sel.vendorId)}` : ""}>{sel && <SystemDetail sys={sel} />}</Drawer>
-      {reg && <RegisterModal onClose={() => setReg(false)} />}
+      <Drawer open={!!sel} onClose={() => navigate("/app/inventory", { ...query, id: undefined })} title={sel?.name ?? ""} sub={sel ? `${sel.id} • ${vendorName(sel.vendorId)}` : ""}>{sel && <SystemDetail key={sel.id} sys={sel} data={s} />}</Drawer>
+      {reg && <RegisterModal vendors={s.vendors} onClose={() => setReg(false)} />}
     </div>
   );
 }
 
-function SystemDetail({ sys }: { sys: AISystem }) {
-  const app = useApp(); const v = app.s.vendors.find((x) => x.id === sys.vendorId);
+function SystemDetail({ sys, data }: { sys: AISystem; data: InventoryData }) {
+  const app = useApp(); const v = data.vendors.find((x) => x.id === sys.vendorId);
   const [note, setNote] = useState("");
   const versions = MODEL_VERSIONS.filter((m) => m.systemId === sys.id);
-  const events = app.s.events.filter((e) => e.systemId === sys.id).length;
-  const tr = (to: string) => { if (app.act("ai.transition", { id: sys.id, to, note }, `Status changed to ${to.replace(/_/g, " ")}`)) setNote(""); };
+  const events = data.events[sys.id] ?? 0;
+  const tr = async (to: string) => { if (await app.act("ai.transition", { id: sys.id, to, note }, `Status changed to ${to.replace(/_/g, " ")}`)) setNote(""); };
   return <div className="stack">
     <div className="row gap-s wrap"><RiskBadge v={sys.risk} /><StatusBadge v={sys.status} /><Badge tone="slate">{fmtNum(events)} ledger events</Badge></div>
     <KV cols={2} rows={[["Purpose", sys.purpose], ["Department", sys.department], ["Business owner", <Emp id={sys.businessOwner} />], ["Technical owner", <Emp id={sys.technicalOwner} />], ["Model type", sys.modelType], ["Implemented", fmtDate(sys.implementedAt)], ["Human oversight", sys.oversight], ["Explainability available", sys.explainability], ["Data access", sys.dataAccess.join(", ")], ["Data retention", sys.retention], ["Integration", sys.integration.replace(/_/g, " ")], ["Products", sys.products?.join(", ") ?? "—"]]} />
@@ -72,14 +77,14 @@ function SystemDetail({ sys }: { sys: AISystem }) {
   </div>;
 }
 
-function RegisterModal({ onClose }: { onClose: () => void }) {
+function RegisterModal({ vendors, onClose }: { vendors: Vendor[]; onClose: () => void }) {
   const app = useApp();
   const [f, setF] = useState({ name: "", vendorId: "VEN-05", department: "Consumer Lending", purpose: "", risk: "moderate", modelType: "", approvedUses: "", prohibitedUses: "Credit decisions\nUse of member PII", oversight: "", dataAccess: "", explainability: "" });
   const u = (k: string) => (e: any) => setF({ ...f, [k]: e.target ? e.target.value : e });
-  return <Modal open onClose={onClose} wide title="Register AI system" footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={() => { const r = app.act("ai.register", f, "AI system registered as draft"); if (r) { onClose(); navigate("/app/inventory", { id: r.id }); } }}>Register (draft)</Btn></>}>
+  return <Modal open onClose={onClose} wide title="Register AI system" footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={async () => { const r = await app.act("ai.register", f, "AI system registered as draft"); if (r) { onClose(); navigate("/app/inventory", { id: r.id }); } }}>Register (draft)</Btn></>}>
     <div className="grid-2">
       <Field label="System name" req><input className="inp" value={f.name} onChange={u("name")} /></Field>
-      <Field label="Vendor" req><Select value={f.vendorId} onChange={u("vendorId")} options={app.s.vendors.map((v) => ({ value: v.id, label: v.name }))} /></Field>
+      <Field label="Vendor" req><Select value={f.vendorId} onChange={u("vendorId")} options={vendors.map((v) => ({ value: v.id, label: v.name }))} /></Field>
       <Field label="Department" req><Select value={f.department} onChange={u("department")} options={DEPARTMENTS.map((d) => ({ value: d, label: d }))} /></Field>
       <Field label="Risk classification"><Select value={f.risk} onChange={u("risk")} options={["low", "moderate", "high", "critical"].map((x) => ({ value: x, label: x }))} /></Field>
       <Field label="Model type"><input className="inp" value={f.modelType} onChange={u("modelType")} /></Field>
@@ -92,8 +97,10 @@ function RegisterModal({ onClose }: { onClose: () => void }) {
 }
 
 // ---------------- Vendors ----------------
+type VendorSystem = Pick<AISystem, "id" | "name" | "status" | "vendorId">;
 export function VendorsPage() {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const app = useApp(); const { query } = useRoute();
+  const view = useView<{ vendors: Vendor[]; aiSystems: VendorSystem[] }>(app.inst, app.role, "vendors"); const s = view.data ?? { vendors: [], aiSystems: [] };
   const sel = query.id ? s.vendors.find((v) => v.id === query.id) : undefined;
   const now = DEMO_NOW;
   const reminders = s.vendors.flatMap((v) => [
@@ -106,6 +113,7 @@ export function VendorsPage() {
   return (
     <div className="page">
       <PageHeader title="Vendor Management" sub="Third-party AI vendors: due diligence, vendor-provided assurance reports, security assessments, contingency plans and renewals. Document statuses are records on file — not certifications." />
+      {!view.data && <ViewStatus v={view} what="vendors" />}
       <div className="grid-2">
         <Card title="Reminders & alerts" sub={`${reminders.length} items`}><ul className="remind">{reminders.map((r, i) => <li key={i}><Badge tone={r.tone}>{r.tone === "red" ? "Overdue" : "Upcoming"}</Badge><a href={`#/app/vendors?id=${r.v.id}`}><strong>{r.v.name}</strong> — {r.text}</a></li>)}</ul></Card>
         <Card title="Portfolio"><div className="kpis kpis-2"><Stat label="Vendors" value={s.vendors.length} /><Stat label="Critical / high" value={s.vendors.filter((v) => v.criticality === "critical" || v.criticality === "high").length} /><Stat label="Due diligence overdue" value={s.vendors.filter((v) => v.dueDiligence === "overdue").length} tone="danger" /><Stat label="Assurance report expired / missing" value={s.vendors.filter((v) => ["expired", "not_provided"].includes(v.socReport)).length} tone="warn" /></div></Card>
@@ -114,19 +122,19 @@ export function VendorsPage() {
         <Table rows={s.vendors} rowKey={(v) => v.id} onRow={(v) => navigate("/app/vendors", { id: v.id })} pageSize={20}
           cols={[{ key: "n", label: "Vendor", render: (v) => <div><strong>{v.name}</strong><div className="xs muted">{v.category}</div></div>, sort: (v) => v.name }, { key: "c", label: "Criticality", render: (v) => <RiskBadge v={v.criticality} /> }, { key: "dd", label: "Due diligence", render: (v) => <StatusBadge v={v.dueDiligence} /> }, { key: "soc", label: "Controls report (vendor-provided)", render: (v) => <span><StatusBadge v={v.socReport} />{v.socReportExpires && <span className="xs muted"> exp. {fmtDate(v.socReportExpires)}</span>}</span> }, { key: "sec", label: "Security assessment", render: (v) => <StatusBadge v={v.securityAssessment} /> }, { key: "bcp", label: "Contingency plan", render: (v) => <StatusBadge v={v.bcpStatus} /> }, { key: "r", label: "Renewal", render: (v) => fmtDate(v.contractRenewal), sort: (v) => v.contractRenewal }, { key: "s", label: "AI systems", render: (v) => s.aiSystems.filter((a) => a.vendorId === v.id).length }]} />
       </Card>
-      <Drawer open={!!sel} onClose={() => navigate("/app/vendors")} title={sel?.name ?? ""} sub={sel?.category}>{sel && <VendorDetail v={sel} />}</Drawer>
+      <Drawer open={!!sel} onClose={() => navigate("/app/vendors")} title={sel?.name ?? ""} sub={sel?.category}>{sel && <VendorDetail key={sel.id} v={sel} systems={s.aiSystems.filter((a) => a.vendorId === sel.id)} />}</Drawer>
     </div>
   );
 }
-function VendorDetail({ v }: { v: Vendor }) {
+function VendorDetail({ v, systems }: { v: Vendor; systems: VendorSystem[] }) {
   const app = useApp(); const [doc, setDoc] = useState<string | null>(null); const [exp, setExp] = useState("2027-12-31");
   return <div className="stack">
     <KV cols={2} rows={[["Criticality", <RiskBadge v={v.criticality} />], ["Owner", <Emp id={v.owner} />], ["Due diligence", <StatusBadge v={v.dueDiligence} />], ["Contract renewal", fmtDate(v.contractRenewal)], ["Notes", v.notes || "—"]]} />
     <h4>Documents</h4>
     <table className="tbl tbl-dense"><thead><tr><th>Document</th><th>Received</th><th>Expires</th><th>Status</th><th /></tr></thead><tbody>{v.documents.map((d) => <tr key={d.id}><td>{d.name}<div className="xs muted">{d.type} (synthetic)</div></td><td>{fmtDate(d.received)}</td><td>{fmtDate(d.expires)}</td><td><StatusBadge v={d.status} /></td><td>{app.can("manage_vendors") && <Btn size="sm" onClick={() => setDoc(d.id)}>Record received</Btn>}</td></tr>)}</tbody></table>
     <h4>AI systems from this vendor</h4>
-    <ul className="plain-list">{app.s.aiSystems.filter((a) => a.vendorId === v.id).map((a) => <li key={a.id}><a href={`#/app/inventory?id=${a.id}`}>{a.name}</a> <StatusBadge v={a.status} /></li>)}</ul>
-    <Modal open={!!doc} onClose={() => setDoc(null)} title="Record vendor document" footer={<><Btn onClick={() => setDoc(null)}>Cancel</Btn><Btn kind="primary" onClick={() => { if (app.act("vendor.update", { id: v.id, docId: doc, expires: exp }, "Document recorded")) setDoc(null); }}>Record</Btn></>}>
+    <ul className="plain-list">{systems.map((a) => <li key={a.id}><a href={`#/app/inventory?id=${a.id}`}>{a.name}</a> <StatusBadge v={a.status} /></li>)}</ul>
+    <Modal open={!!doc} onClose={() => setDoc(null)} title="Record vendor document" footer={<><Btn onClick={() => setDoc(null)}>Cancel</Btn><Btn kind="primary" onClick={async () => { if (await app.act("vendor.update", { id: v.id, docId: doc, expires: exp }, "Document recorded")) setDoc(null); }}>Record</Btn></>}>
       <Callout tone="info">Records that a document was received and its expiration. LendTrace does not verify the document's content or certify the vendor.</Callout>
       <Field label="Expiration date" req><input type="date" className="inp" value={exp} onChange={(e) => setExp(e.target.value)} /></Field>
     </Modal>
@@ -134,14 +142,21 @@ function VendorDetail({ v }: { v: Vendor }) {
 }
 
 // ---------------- Policies ----------------
+interface PolicyData { policyVersions: PolicyVersion[]; linked: Record<string, number> }
 export function PoliciesPage() {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
-  const pid = query.id ?? "POL-CL";
+  const app = useApp(); const { query } = useRoute();
+  const v = useView<PolicyData>(app.inst, app.role, "policies");
+  const pid = POLICIES.some((p) => p.id === query.id) ? query.id! : "POL-CL";
+  if (!v.data) return <div className="page"><PageHeader title="Policy Management & Version Control" /><ViewStatus v={v} what="policies" /></div>;
+  return <Policies key={pid} pid={pid} s={v.data} />;
+}
+function Policies({ pid, s }: { pid: string; s: PolicyData }) {
+  const app = useApp(); const { query } = useRoute();
   const pol = POLICIES.find((p) => p.id === pid)!;
   const versions = s.policyVersions.filter((v) => v.policyId === pid).sort((a, b) => parseFloat(b.version) - parseFloat(a.version));
   const [cmp, setCmp] = useState<[string, string]>(() => [versions.find((v) => v.status === "superseded")?.id ?? versions[versions.length - 1]?.id, versions.find((v) => v.status === "effective")?.id ?? versions[0]?.id]);
   const [draft, setDraft] = useState(false);
-  const linked = (vid: string) => s.loans.filter((l) => l.policyVersionId === vid).length;
+  const linked = (vid: string) => s.linked[vid] ?? 0;
   const A = s.policyVersions.find((v) => v.id === cmp[0]), B = s.policyVersions.find((v) => v.id === cmp[1]);
   const keys = Array.from(new Set([...Object.keys(A?.rules ?? {}), ...Object.keys(B?.rules ?? {})]));
   return (
@@ -161,7 +176,7 @@ export function PoliciesPage() {
           <Callout tone="info" title="Internal policy exceptions vs. regulatory violations">A policy exception is a documented deviation from an institutional standard approved under delegated authority. It is not by itself a regulatory violation. Potential regulatory issues are tracked as findings and incidents.</Callout>
         </div>
       </div>
-      {draft && <DraftModal pid={pid} onClose={() => setDraft(false)} />}
+      {draft && <DraftModal pid={pid} versions={s.policyVersions} onClose={() => setDraft(false)} />}
     </div>
   );
 }
@@ -172,12 +187,12 @@ function PolicyActions({ v }: { v: PolicyVersion }) {
   if (v.status === "pending_approval") return <span className="xs muted">Awaiting {v.approvalAuthority}</span>;
   return null;
 }
-function DraftModal({ pid, onClose }: { pid: string; onClose: () => void }) {
-  const app = useApp(); const base = app.s.policyVersions.filter((v) => v.policyId === pid && v.status === "effective")[0] ?? app.s.policyVersions.filter((v) => v.policyId === pid)[0];
+function DraftModal({ pid, versions, onClose }: { pid: string; versions: PolicyVersion[]; onClose: () => void }) {
+  const app = useApp(); const base = versions.filter((v) => v.policyId === pid && v.status === "effective")[0] ?? versions.filter((v) => v.policyId === pid)[0];
   const [rules, setRules] = useState<Record<string, string>>(Object.fromEntries(Object.entries(base?.rules ?? {}).map(([k, v]) => [k, String(v)])));
   const [summary, setSummary] = useState(""); const [text, setText] = useState(base?.text ?? "");
   if (!base) return <Modal open onClose={onClose} title="Draft"><Empty title="No base version" /></Modal>;
-  return <Modal open onClose={onClose} wide title={`Draft new version of ${POLICIES.find((p) => p.id === pid)?.name}`} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={() => { if (app.act("policy.draft", { baseVersionId: base.id, rules, changeSummary: summary, text }, "Draft created — submit it for approval")) onClose(); }}>Create draft</Btn></>}>
+  return <Modal open onClose={onClose} wide title={`Draft new version of ${POLICIES.find((p) => p.id === pid)?.name}`} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={async () => { if (await app.act("policy.draft", { baseVersionId: base.id, rules, changeSummary: summary, text }, "Draft created — submit it for approval")) onClose(); }}>Create draft</Btn></>}>
     <Callout tone="info">Drafts do not affect decisions. After approval (by someone other than the author) the new version becomes effective going forward; historical decisions keep their original version.</Callout>
     <div className="grid-3">{Object.keys(rules).map((k) => <Field key={k} label={k}><input className="inp" value={rules[k]} onChange={(e) => setRules({ ...rules, [k]: e.target.value })} /></Field>)}</div>
     <Field label="Change summary" req><input className="inp" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="e.g. Require second approval for approve→decline overrides" /></Field>

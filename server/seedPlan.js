@@ -90,3 +90,15 @@ export function seedPlan(domain, tenant) {
   statements.push({ sql: "INSERT INTO lt.ds_meta (tenant_id, generator_version, content_sha256, counts) VALUES (lt.require_tenant(), $1, $2, $3::jsonb)", params: [domain.GENERATOR_VERSION, digest, JSON.stringify(counts)] });
   return { tenant, digest, counts, statements, generatorVersion: domain.GENERATOR_VERSION };
 }
+
+/**
+ * The seed bookkeeping row of one tenant, or null. Reads it in a transaction with the tenant set: on Neon the owner
+ * bypasses row-level security, but an owner that cannot (Aurora, a plain Postgres) sees nothing without a tenant.
+ */
+export async function storedSeed(client, tenant) {
+  await client.query("BEGIN");
+  try {
+    await client.query("SELECT set_config('lt.tenant_id', $1, true)", [tenant]);
+    return (await client.query("SELECT generator_version, content_sha256 FROM lt.ds_meta WHERE tenant_id = $1", [tenant])).rows[0] ?? null;
+  } finally { await client.query("ROLLBACK"); }
+}

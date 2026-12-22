@@ -5,7 +5,8 @@
 import { randomUUID } from "node:crypto";
 import { ownerClient, withRole, withTenant } from "./db.js";
 import { checkpointMac, encryptField, mockSigningKey, pseudonymize, safeEqualString } from "./keys.js";
-import { verifyApiKey } from "./auth.js";
+import { identifyCaller } from "./auth.js";
+import { externalServices, selftestSummary } from "./selftest/external.js";
 import { appendEvents, audit, connectorStatus, verifyAndCheckpoint } from "./store.js";
 import { computeSignature } from "./encompass/signature.js";
 import { handleNotification } from "./encompass/webhook.js";
@@ -13,14 +14,15 @@ import { encompassClient, runDueJobs, webhookDeps, workerDeps } from "./encompas
 import { claimJobs, recordOutcome } from "./encompass/worker.js";
 import { assertAllowedUrl } from "./encompass/client.js";
 import { makeDataset } from "./dataset.js";
-import { digestOf } from "./seedPlan.js";
+import { digestOf, storedSeed } from "./seedPlan.js";
 import * as domain from "./generated/domain.mjs";
+import { TRACK_CHECKS } from "./selftest/index.js";
 
 const DS_TABLES = ["ds_meta", "ds_reference", "ds_applications", "ds_decisions", "ds_monitoring", "ds_overrides", "ds_notices", "ds_ai_events", "ds_alerts", "ds_complaints", "ds_incidents"];
 const DS_APP_TABLES = DS_TABLES.filter((t) => t !== "ds_monitoring");
 
 const results = [];
-function record(name, ok, detail) { results.push({ name, ok: Boolean(ok), detail }); }
+function record(name, ok, detail) { results.push({ name, ok: Boolean(ok), ...(ok && /^NOT TESTED\b/.test(detail ?? "") ? { notTested: true } : {}), detail }); }
 
 async function attempt(c, sql, params) {
   await c.query("SAVEPOINT st");
@@ -180,12 +182,12 @@ export async function runSelftest() {
       await as(c, "owner", null);
       const key = (await c.query("SELECT lt.create_api_key($1, 'integration', 'selftest') AS k", [A])).rows[0].k;
       const lookup = async (prefix) => { await as(c, "lt_ingest", null); return (await c.query("SELECT * FROM lt.auth_api_key($1)", [prefix])).rows[0] ?? null; };
-      const good = await verifyApiKey(key, lookup, { allowedRoles: ["integration"] });
-      const wrong = await verifyApiKey(key.slice(0, -4) + "0000", lookup, { allowedRoles: ["integration"] });
-      const role = await verifyApiKey(key, lookup, { allowedRoles: ["system_admin"] });
+      const good = await identifyCaller(key, lookup, { allowedRoles: ["integration"] });
+      const wrong = await identifyCaller(key.slice(0, -4) + "0000", lookup, { allowedRoles: ["integration"] });
+      const role = await identifyCaller(key, lookup, { allowedRoles: ["system_admin"] });
       await as(c, "owner", null);
       await c.query("SELECT lt.revoke_api_key($1)", [key.split("_")[1]]);
-      const revoked = await verifyApiKey(key, lookup, { allowedRoles: ["integration"] });
+      const revoked = await identifyCaller(key, lookup, { allowedRoles: ["integration"] });
       await as(c, "owner", null);
       const stored = (await c.query("SELECT secret_hash FROM lt.api_keys WHERE prefix = $1", [key.split("_")[1]])).rows[0].secret_hash;
       await as(c, "lt_app", A);
@@ -202,11 +204,14 @@ export async function runSelftest() {
     await check("Kill switch: a tenant can pause its own connector, not another's", () => inRollback(c, async () => {
       await setupTenants();
       await as(c, "lt_app", A);
+      const app = await attempt(c, "SELECT lt.set_connector_enabled($1, false, 'selftest')", [A]);
+      await as(c, "lt_ops", A);
       await c.query("SELECT lt.set_connector_enabled($1, false, 'selftest')", [A]);
+      const other = await attempt(c, "SELECT lt.set_connector_enabled($1, false, 'selftest')", [B]);
+      await as(c, "lt_app", A);
       const a = (await c.query("SELECT lt.connector_enabled($1) AS v", [A])).rows[0].v;
       const b = (await c.query("SELECT lt.connector_enabled($1) AS v", [B])).rows[0].v;
-      const other = await attempt(c, "SELECT lt.set_connector_enabled($1, false, 'selftest')", [B]);
-      return { ok: a === false && b === true && !other.ok, detail: `A enabled=${a}; B enabled=${b}; A pausing B: ${other.ok ? "allowed" : "refused"}` };
+      return { ok: a === false && b === true && !other.ok && !app.ok, detail: `A enabled=${a}; B enabled=${b}; A pausing B: ${other.ok ? "allowed" : "refused"}; lt_app using the switch: ${app.ok ? "allowed" : "refused"}` };
     }));
 
     // ---------------- queue: retry and dead-letter
@@ -288,14 +293,18 @@ export async function runSelftest() {
     await check("Dataset: seeded content matches the deterministic generator", async () => {
       const out = [];
       for (const tenant of domain.DEMO_TENANTS) {
-        await as(c, "owner", tenant);
-        const m = (await c.query("SELECT generator_version, content_sha256 FROM lt.ds_meta WHERE tenant_id = $1", [tenant])).rows[0];
+        const m = await storedSeed(c, tenant);
         const digest = digestOf(domain, domain.buildBase(tenant));
         out.push({ tenant, ok: !!m && m.generator_version === domain.GENERATOR_VERSION && m.content_sha256 === digest, v: m?.generator_version, d: digest.slice(0, 12), s: m?.content_sha256?.slice(0, 12) });
       }
       await as(c, "owner", null);
       return { ok: out.every((x) => x.ok), detail: out.map((x) => `${x.tenant}: stored ${x.s ?? "none"} (${x.v ?? "-"}) vs generated ${x.d}`).join("; ") };
     });
+
+    for (const run of TRACK_CHECKS) {
+      try { await run({ check, c, as, attempt, inRollback }); }
+      catch (e) { record("Track checks", false, "threw: " + String(e.message).slice(0, 200)); await c.query("ROLLBACK").catch(() => {}); }
+    }
 
     await c.end().catch(() => {});
   }
@@ -306,7 +315,7 @@ export async function runSelftest() {
     const parts = [];
     let ok = true;
     for (const tenant of domain.DEMO_TENANTS) {
-      const { state, meta } = await d.state(tenant);
+      const { base: state, meta } = await d.state(tenant); // base: the seeded records, without recorded actions
       const v = await d.verification(tenant);
       const mon = await d.monitoring(tenant);
       const expected = [...state.tamperedIds].sort().join(",");
@@ -349,5 +358,7 @@ export async function runSelftest() {
     return { ok, detail: `valid ${r.status}; replay ${replay.status} (${replay.body.status}); tampered ${tampered.status}; wrong key ${wrongKey.status}; stale ${stale.status}; unknown instance ${unknown.status}; jobs processed ${processed.filter((p) => p.status === "done").length}; ledger events for the loan ${mine.length} (${mine.map((e) => e.type).join(", ")}); chain ok ${integrity.verification.ok} (head ${integrity.verification.headSeq}); raw loan GUID found in storage: ${leaked}` };
   });
 
-  return { passed: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results: [...results] };
+  const counts = { passed: results.filter((r) => r.ok && !r.notTested).length, failed: results.filter((r) => !r.ok).length, notTested: results.filter((r) => r.notTested).length };
+  const services = externalServices(results);
+  return { summary: selftestSummary(counts, services), ...counts, externalServices: services, results: [...results] };
 }

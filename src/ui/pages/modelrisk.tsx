@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { apiGet, useView } from "../api";
-import { ViewStatus, LocalActionsNote } from "../view";
+import { ViewStatus } from "../view";
+import { DEFAULT_THRESHOLDS } from "../../data/labels";
+import type { Alert } from "../../data/types";
 import { useApp, useRoute, navigate } from "../ctx";
 import { PageHeader, Card, Btn, Select, Badge, Callout, Tabs, LineChart, BarChart, Field, KV, HBars } from "../components";
 import { StatusBadge } from "../domain";
@@ -10,21 +12,20 @@ import { fmtPct, fmtDate, monthLabel, fmtNum, mean, DEMO_NOW, DAY } from "../../
 import { AlertRow } from "./shared";
 
 export function ModelRiskPage() {
-  const app = useApp(); const { s } = app; const { query } = useRoute();
+  const app = useApp(); const { query } = useRoute();
   const sys = query.system ?? "AIS-001";
   const [tab, setTab] = useState(query.tab ?? "monitor");
   const v = useView<any>(app.inst, app.role, "modelRisk", { system: sys });
   const mr: ReturnType<typeof modelRisk> & { meanScore: number; aux: any } = v.data ?? { versions: [], rows: [], trend: [], indicators: [], baselineN: 0, meanScore: NaN, aux: null };
-  const th = v.data?.thresholds ?? s.thresholds;
+  const th = v.data?.thresholds ?? DEFAULT_THRESHOLDS;
   const vers = mr.rows.filter((r) => r.n > 0);
   const [a, setA] = useState<string>(""); const [b, setB] = useState<string>("");
   const va = vers.find((r) => r.mv.id === (a || vers[vers.length - 2]?.mv.id)) ?? vers[0], vb = vers.find((r) => r.mv.id === (b || vers[vers.length - 1]?.mv.id)) ?? vers[vers.length - 1];
   const markers = MODEL_VERSIONS.filter((m) => m.systemId === sys).map((m) => ({ i: mr.trend.findIndex((t) => t.month === new Date(m.deployedAt).toISOString().slice(0, 7)), label: "v" + m.version })).filter((m) => m.i > 0);
-  const alerts = s.alerts.filter((x) => x.category === "model_risk");
+  const alerts: Alert[] = v.data?.alerts ?? [];
   return (
     <div className="page">
       <PageHeader title="Model Risk & Performance" sub="Version history, validation, recommendation distributions, overrides, input stability and simulated outcome performance. Changes are indicators requiring review — not proof of drift." actions={<Select ariaLabel="AI system" value={sys} onChange={(v) => navigate("/app/model-risk", { system: v })} options={[{ value: "AIS-001", label: "UnderwriteIQ Consumer Credit" }, { value: "AIS-002", label: "MortgageAssist AUS Connector" }, { value: "AIS-003", label: "DocuLens Income Verification" }, { value: "AIS-004", label: "PriceOptima Loan Pricing" }]} />} />
-      <LocalActionsNote />
       {!v.data && tab !== "sandbox" && tab !== "alerts" && <ViewStatus v={v} what="model risk analytics" />}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: "monitor", label: "Monitoring" }, { id: "compare", label: "Before / after update" }, { id: "sandbox", label: "Testing sandbox" }, { id: "alerts", label: "Alerts", count: alerts.filter((x) => x.status !== "closed").length }]} />
       {tab === "monitor" && v.data && (sys === "AIS-003" || sys === "AIS-004" ? <AuxModel sys={sys} aux={mr.aux} /> : <>
@@ -32,9 +33,9 @@ export function ModelRiskPage() {
           <div className="indicators">{mr.indicators.map((i) => <div key={i.label} className={"ind ind-" + i.status}><div className="xs muted">{i.label}</div><div className="ind-v">{i.value}</div><Badge tone={i.status === "review" ? "amber" : "slate"}>{i.status === "review" ? "Review" : "Within threshold"}</Badge><div className="xs muted">{i.note}</div></div>)}</div>
         </Card>
         <Card title="Model versions" sub="Deployment, validation and recommendation behavior by version" pad={false}>
-          <div className="tbl-scroll"><table className="tbl tbl-dense"><thead><tr><th>Version</th><th>Deployed</th><th>Validation</th><th style={{ textAlign: "right" }}>Decided</th><th style={{ textAlign: "right" }}>AI approve</th><th style={{ textAlign: "right" }}>Decline</th><th style={{ textAlign: "right" }}>Refer</th><th style={{ textAlign: "right" }}>Override</th><th style={{ textAlign: "right" }}>PSI credit</th><th style={{ textAlign: "right" }}>PSI score</th><th style={{ textAlign: "right" }}>AUC*</th><th style={{ textAlign: "right" }}>12m default*</th><th style={{ textAlign: "right" }}>Missing exec.</th><th style={{ textAlign: "right" }}>p95 latency</th></tr></thead>
-            <tbody>{mr.rows.map((r) => <tr key={r.mv.id}><td><strong>v{r.mv.version}</strong><div className="xs muted">{r.mv.changeSummary}</div></td><td>{fmtDate(r.mv.deployedAt)}</td><td><StatusBadge v={r.mv.validation === "validated" ? "approved" : r.mv.validation} /></td><td style={{ textAlign: "right" }}>{fmtNum(r.n)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.approve)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.decline)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.refer)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.override)}</td><td style={{ textAlign: "right" }}>{r.psiCredit?.toFixed(3) ?? "base"}</td><td style={{ textAlign: "right" }}>{r.psiScore?.toFixed(3) ?? (sys === "AIS-002" ? "n/a" : "base")}</td><td style={{ textAlign: "right" }}>{r.auc?.toFixed(3) ?? <span className="xs muted">insufficient</span>}</td><td style={{ textAlign: "right" }}>{r.outcomes ? fmtPct(r.defaultRate) : "—"}</td><td style={{ textAlign: "right" }}>{fmtPct(r.missingExec)}</td><td style={{ textAlign: "right" }}>{sys === "AIS-002" ? r.latency + " s" : r.latency.toFixed(1) + " s"}</td></tr>)}</tbody></table></div>
-          <p className="muted xs pad">*Performance metrics use simulated 12-month repayment outcomes for approved applications only (rank-ordering of the vendor score vs. simulated default). They are distinct from approval rates. Versions deployed within 12 months lack outcome history. {sys === "AIS-002" && "MortgageAssist provides findings without a numeric score; score-based metrics are not computed."}</p>
+          <div className="tbl-scroll"><table className="tbl tbl-dense"><thead><tr><th>Version</th><th>Deployed</th><th>Validation</th><th style={{ textAlign: "right" }}>Decided</th><th style={{ textAlign: "right" }}>AI approve</th><th style={{ textAlign: "right" }}>Decline</th><th style={{ textAlign: "right" }}>Refer</th><th style={{ textAlign: "right" }}>Override</th><th style={{ textAlign: "right" }}>PSI credit</th><th style={{ textAlign: "right" }}>PSI score</th><th style={{ textAlign: "right" }}>AUC*</th><th style={{ textAlign: "right" }}>12m default*</th><th style={{ textAlign: "right" }}>Missing exec.</th><th style={{ textAlign: "right" }}>p95 time to recommendation†</th></tr></thead>
+            <tbody>{mr.rows.map((r) => <tr key={r.mv.id}><td><strong>v{r.mv.version}</strong><div className="xs muted">{r.mv.changeSummary}</div></td><td>{fmtDate(r.mv.deployedAt)}</td><td><StatusBadge v={r.mv.validation === "validated" ? "approved" : r.mv.validation} /></td><td style={{ textAlign: "right" }}>{fmtNum(r.n)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.approve)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.decline)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.refer)}</td><td style={{ textAlign: "right" }}>{fmtPct(r.override)}</td><td style={{ textAlign: "right" }}>{r.psiCredit?.toFixed(3) ?? "base"}</td><td style={{ textAlign: "right" }}>{r.psiScore?.toFixed(3) ?? (sys === "AIS-002" ? "n/a" : "base")}</td><td style={{ textAlign: "right" }}>{r.auc?.toFixed(3) ?? <span className="xs muted">insufficient</span>}</td><td style={{ textAlign: "right" }}>{r.outcomes ? fmtPct(r.defaultRate) : "—"}</td><td style={{ textAlign: "right" }}>{fmtPct(r.missingExec)}</td><td style={{ textAlign: "right" }}>{r.turnaroundP95 == null ? "—" : r.turnaroundP95 >= 60 ? (r.turnaroundP95 / 60).toFixed(1) + " h" : r.turnaroundP95.toFixed(1) + " min"}</td></tr>)}</tbody></table></div>
+          <p className="muted xs pad">*Performance metrics use simulated 12-month repayment outcomes for approved applications only (rank-ordering of the vendor score vs. simulated default). They are distinct from approval rates. Versions deployed within 12 months lack outcome history. †Computed from the records: 95th percentile of the time from application received to AI recommendation. It includes queueing before the model runs, and is not the vendor's response time, which the records do not hold. {sys === "AIS-002" && "MortgageAssist provides findings without a numeric score; score-based metrics are not computed."}</p>
         </Card>
         <div className="grid-2">
           <Card title="AI approval and override rate by month" sub="Version deployments marked"><LineChart labels={mr.trend.map((t) => monthLabel(t.month))} series={[{ name: "AI approve rate", data: mr.trend.map((t) => t.approve) }, { name: "Override rate", data: mr.trend.map((t) => t.override), color: "#D97706" }]} fmt={(v) => (v * 100).toFixed(0) + "%"} yMax={1} markers={markers} /></Card>
@@ -68,11 +69,11 @@ function AuxModel({ sys, aux }: { sys: string; aux: any }) {
 }
 
 function Sandbox() {
-  const app = useApp(); const { s } = app; const agg = app.can("view_fairness_aggregate");
+  const app = useApp(); const agg = app.can("view_fairness_aggregate");
   const [cfg, setCfg] = useState({ approve: 650, decline: 575, residence: "on", maxDti: 50 });
-  const [ran, setRan] = useState<null | { n: number; approve: number; refer: number; decline: number; expDefault: number; byG: { g: string; rate: number; n: number; ratio: number }[]; baseApprove: number }>(null);
+  const [ran, setRan] = useState<null | { byGWithheld?: boolean; n: number; approve: number; refer: number; decline: number; expDefault: number; byG: { g: string; rate: number; n: number; ratio: number }[]; baseApprove: number }>(null);
   const [busy, setBusy] = useState(false);
-  const run = async () => { setBusy(true); try { setRan(await apiGet({ op: "view", name: "sandbox", tenant: app.inst, ...cfg }, app.role)); } catch (e) { app.toast("Evaluation failed: " + (e as Error).message, "error"); } finally { setBusy(false); } };
+  const run = async () => { setBusy(true); try { setRan(await apiGet({ op: "view", name: "sandbox", ...cfg })); } catch (e) { app.toast("Evaluation failed: " + (e as Error).message, "error"); } finally { setBusy(false); } };
   return <div className="stack">
     <Callout tone="sim" title="Synthetic sandbox — no effect on lending decisions">Evaluates a proposed UnderwriteIQ configuration against the last 12 months of synthetic applications using stored vendor scores. Results are estimates on synthetic data and are never written to the ledger as decisions. A real implementation would run vendor challenger models in an isolated environment.</Callout>
     <Card title="Proposed configuration">
@@ -86,7 +87,7 @@ function Sandbox() {
     </Card>
     {ran && <div className="grid-2">
       <Card title="Outcome estimate" sub={`${fmtNum(ran.n)} synthetic applications`}><KV rows={[["Approve / refer / decline", `${fmtPct(ran.approve)} / ${fmtPct(ran.refer)} / ${fmtPct(ran.decline)}`], ["Production AI approval rate (same apps)", fmtPct(ran.baseApprove)], ["Expected 12-month default among approvals (synthetic model)", fmtPct(ran.expDefault, 2)]]} /></Card>
-      <Card title="Approval-rate ratio by cohort (aggregate)">{agg && ran.byG.length ? <table className="tbl tbl-dense"><thead><tr><th>Group</th><th style={{ textAlign: "right" }}>n</th><th style={{ textAlign: "right" }}>Approve</th><th style={{ textAlign: "right" }}>Ratio vs Cohort A</th></tr></thead><tbody>{ran.byG.map((x) => <tr key={x.g} className={x.ratio < s.thresholds.airReview ? "row-flag" : ""}><td>{x.g}</td><td style={{ textAlign: "right" }}>{x.n}</td><td style={{ textAlign: "right" }}>{fmtPct(x.rate)}</td><td style={{ textAlign: "right" }}>{x.ratio.toFixed(2)}</td></tr>)}</tbody></table> : <p className="muted sm">Aggregate fairness statistics not available to your role.</p>}<p className="muted xs">Pre-deployment fairness testing on synthetic data; not a legal determination.</p></Card>
+      <Card title="Approval-rate ratio by cohort (aggregate)">{agg && ran.byG.length ? <table className="tbl tbl-dense"><thead><tr><th>Group</th><th style={{ textAlign: "right" }}>n</th><th style={{ textAlign: "right" }}>Approve</th><th style={{ textAlign: "right" }}>Ratio vs Cohort A</th></tr></thead><tbody>{ran.byG.map((x) => <tr key={x.g} className={x.ratio < DEFAULT_THRESHOLDS.airReview ? "row-flag" : ""}><td>{x.g}</td><td style={{ textAlign: "right" }}>{x.n}</td><td style={{ textAlign: "right" }}>{fmtPct(x.rate)}</td><td style={{ textAlign: "right" }}>{x.ratio.toFixed(2)}</td></tr>)}</tbody></table> : <p className="muted sm">{ran.byGWithheld ? "Your role sees cohort results for the production thresholds only (650 / 575 / DTI 50%). Stepping a threshold could reveal an individual applicant's cohort. A compliance officer can evaluate custom thresholds." : "Aggregate fairness statistics not available to your role."}</p>}<p className="muted xs">Pre-deployment fairness testing on synthetic data; not a legal determination.</p></Card>
     </div>}
   </div>;
 }

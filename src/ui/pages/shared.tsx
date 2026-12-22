@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useApp, navigate } from "../ctx";
 import { Btn, Modal, Field, Select, Badge, Callout, cx } from "../components";
 import { ClassBadge, SevBadge, SimTag } from "../domain";
-import { FINDING_CLASSES, FINDING_LABEL } from "../../data/store";
+import { FINDING_CLASSES, FINDING_LABEL } from "../../data/labels";
+import { INCIDENT_TYPES } from "../../data/labels";
 import { EMPLOYEES, empName } from "../../data/reference";
 import { fmtDate, DEMO_NOW, DAY } from "../../lib/core";
 import type { Alert } from "../../data/types";
@@ -33,7 +34,7 @@ export function AlertRow({ a, compact }: { a: Alert; compact?: boolean }) {
 
 function ClassifyModal({ a, onClose }: { a: Alert; onClose: () => void }) {
   const app = useApp(); const [cls, setCls] = useState(a.classification); const [status, setStatus] = useState(a.status === "open" ? "under_review" : a.status); const [note, setNote] = useState("");
-  return <Modal open onClose={onClose} title={`Classify ${a.id}`} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={() => { if (app.act("alert.disposition", { id: a.id, classification: cls, status, note }, "Disposition recorded in the ledger")) onClose(); }}>Record disposition</Btn></>}>
+  return <Modal open onClose={onClose} title={`Classify ${a.id}`} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={async () => { if (await app.act("alert.disposition", { id: a.id, classification: cls, status, note }, "Disposition recorded in the ledger")) onClose(); }}>Record disposition</Btn></>}>
     <Callout tone="info">Classifications document a qualified reviewer's judgment. A statistical threshold alone never establishes unlawful discrimination; “Substantiated finding following human review” requires a documented basis.</Callout>
     <Field label="Classification" req><Select value={cls} onChange={(v) => setCls(v as any)} options={FINDING_CLASSES.map((c) => ({ value: c, label: FINDING_LABEL[c] }))} /></Field>
     <Field label="Status"><Select value={status} onChange={(v) => setStatus(v as any)} options={["open", "under_review", "escalated", "closed"].map((x) => ({ value: x, label: x.replace(/_/g, " ") }))} /></Field>
@@ -46,7 +47,7 @@ export function IncidentModal({ a, onClose, preset }: { a?: Alert; onClose: () =
   const typeFor: Record<string, string> = { fair_lending: "Potential fair lending disparity", override: "Policy inconsistency", adverse_action: "Adverse action mismatch", model_risk: "Model performance anomaly", audit_coverage: "Missing decision records", vendor: "Vendor security concern", unauthorized_ai: "Unauthorized AI usage", policy: "Policy inconsistency", privacy: "Sensitive data exposure", integrity: "Audit integrity failure" };
   const [type, setType] = useState(preset?.type ?? (a ? typeFor[a.category] : INCIDENT_TYPES[0])); const [title, setTitle] = useState(preset?.title ?? a?.title ?? ""); const [sev, setSev] = useState<string>(a?.severity ?? "medium");
   const [owner, setOwner] = useState(app.user); const [note, setNote] = useState("");
-  return <Modal open onClose={onClose} title={a ? `Create incident from ${a.id}` : "New incident"} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={() => { const r = app.act("incident.create", { type, title, severity: sev, owner, note, fromAlert: a?.id, related: [...(preset?.related ?? []), ...(a ? [{ kind: "alert", id: a.id }, ...a.loanIds.slice(0, 5).map((id) => ({ kind: "loan", id }))] : [])] }, "Incident opened"); if (r) { onClose(); navigate("/app/incidents", { id: r.id }); } }}>Create incident</Btn></>}>
+  return <Modal open onClose={onClose} title={a ? `Create incident from ${a.id}` : "New incident"} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={async () => { const r = await app.act("incident.create", { type, title, severity: sev, owner, note, fromAlert: a?.id, related: [...(preset?.related ?? []), ...(a ? [{ kind: "alert", id: a.id }, ...a.loanIds.slice(0, 5).map((id) => ({ kind: "loan", id }))] : [])] }, "Incident opened"); if (r) { onClose(); navigate("/app/incidents", { id: r.id }); } }}>Create incident</Btn></>}>
     <Field label="Incident type" req><Select value={type} onChange={setType} options={INCIDENT_TYPES.map((t) => ({ value: t, label: t }))} /></Field>
     <Field label="Title" req><input className="inp" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
     <div className="grid-2"><Field label="Severity"><Select value={sev} onChange={setSev} options={["low", "medium", "high", "critical"].map((x) => ({ value: x, label: x }))} /></Field>
@@ -54,14 +55,15 @@ export function IncidentModal({ a, onClose, preset }: { a?: Alert; onClose: () =
     <Field label="Initial note"><textarea className="inp" rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
   </Modal>;
 }
-export const INCIDENT_TYPES = ["Potential fair lending disparity", "Unauthorized AI usage", "Sensitive data exposure", "Missing human review", "Invalid model output", "Policy inconsistency", "Missing decision records", "Adverse action mismatch", "Model performance anomaly", "Vendor security concern", "Audit integrity failure"];
+export { INCIDENT_TYPES };
 
-export function InvestigationModal({ alert, loanId, onClose }: { alert?: Alert; loanId?: string; onClose: () => void }) {
+/** alert may also describe a pattern computed on a page; only a stored alert is linked (its id starts with ALR- and it has a record). */
+export function InvestigationModal({ alert, loanId, onClose }: { alert?: Alert & { computed?: boolean }; loanId?: string; onClose: () => void }) {
   const app = useApp();
   const [source, setSource] = useState(alert ? "Internal audit" : "CFPB"); const [type, setType] = useState(alert ? (alert.category === "override" ? "Override pattern review" : alert.category === "adverse_action" ? "Inaccurate adverse action reasons" : "Potential disparity review") : "Alleged discrimination");
-  const [allegation, setAllegation] = useState(alert ? `Compliance-initiated review from alert ${alert.id}: ${alert.title}. ${alert.detail}` : "");
+  const [allegation, setAllegation] = useState(alert ? `Compliance-initiated review${alert.computed ? "" : ` from alert ${alert.id}`}: ${alert.title}. ${alert.detail}` : "");
   const [lid, setLid] = useState(loanId ?? ""); const [inv, setInv] = useState("EMP-302"); const [pri, setPri] = useState(alert?.severity === "critical" ? "urgent" : alert?.severity ?? "medium");
-  return <Modal open onClose={onClose} title={alert ? `Open investigation from ${alert.id}` : "New complaint"} wide footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={() => { const r = app.act("complaint.create", { source, type, allegation, loanId: lid.trim() || undefined, investigator: inv, priority: pri, fromAlert: alert?.id }, "Investigation created"); if (r) { onClose(); navigate(`/app/complaints/${r.id}`); } }}>Create</Btn></>}>
+  return <Modal open onClose={onClose} title={alert ? alert.computed ? "Open investigation" : `Open investigation from ${alert.id}` : "New complaint"} wide footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={async () => { const r = await app.act("complaint.create", { source, type, allegation, loanId: lid.trim() || undefined, investigator: inv, priority: pri, fromAlert: alert?.computed ? undefined : alert?.id }, "Investigation created"); if (r) { onClose(); navigate(`/app/complaints/${r.id}`); } }}>Create</Btn></>}>
     <div className="grid-2">
       <Field label="Source" req><Select value={source} onChange={setSource} options={["CFPB", "NCUA", "State regulator", "Internal member complaint", "Internal audit", "Attorney letter"].map((x) => ({ value: x, label: x + (x === "CFPB" || x === "NCUA" || x === "State regulator" ? " (simulated)" : "") }))} /></Field>
       <Field label="Complaint type" req><input className="inp" value={type} onChange={(e) => setType(e.target.value)} /></Field>
