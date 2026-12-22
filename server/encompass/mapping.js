@@ -31,6 +31,9 @@ const dateOrNull = (v) => {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 };
 const short = (o) => createHash("sha256").update(JSON.stringify(o)).digest("hex").slice(0, 16);
+// Every stored fact belongs in the event id, or a later correction to it would be dropped as a duplicate.
+const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
+const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 export function mapLoanEvidence(evidence, ctx) {
   const { fields, milestones, conditions } = evidence;
@@ -55,14 +58,14 @@ export function mapLoanEvidence(evidence, ctx) {
 
   // 1. Application received
   const appAt = dateOrNull(f("applicationDate"));
-  if (appAt) add("application_received", { appAt }, { occurredAt: appAt, actor: "encompass", actorRole: "system", summary: `Application received (${f("loanProduct") ?? "product not provided"})` });
+  if (appAt) add("application_received", { appAt, ...given({ loanProduct: f("loanProduct") }) }, { occurredAt: appAt, actor: "encompass", actorRole: "system", summary: `Application received (${f("loanProduct") ?? "product not provided"})` });
   else gap("applicationDate", "Application date not provided by Encompass");
 
   // 2. Automated recommendation (AUS) — a machine recommendation, kept separate from the human decision
   const ausSys = f("ausSystem"); const ausResult = f("ausRecommendation"); const ausAt = dateOrNull(f("ausRunAt"));
   const ausNorm = normalizeAus(ausResult);
   if (ausSys && ausResult && ausAt && AUS_SYSTEMS[ausSys]) {
-    add("automated_recommendation", { ausSys, ausResult, ausAt }, {
+    add("automated_recommendation", { ausSys, ausResult, ausAt, ...given({ ausVersion: f("ausVersion") }) }, {
       occurredAt: ausAt, actor: AUS_SYSTEMS[ausSys], actorRole: "automated_system", systemId: AUS_SYSTEMS[ausSys],
       modelVersion: f("ausVersion") ?? undefined, recommendation: ausResult,
       summary: `${ausSys} recommendation: ${ausResult}`,
@@ -84,7 +87,7 @@ export function mapLoanEvidence(evidence, ctx) {
   if (!decisionMaker) gap("decisionMaker", "Underwriting decision maker not identifiable from milestones");
   if (!f("policyVersion")) gap("policyVersion", "Credit policy version not provided");
   if (finalDecision && decidedAt) {
-    add("final_decision", { finalDecision, code, decidedAt, decisionMaker, reasons }, {
+    add("final_decision", { finalDecision, code, decidedAt, decisionMaker, reasons, ...given({ policyVersion: f("policyVersion") }) }, {
       occurredAt: decidedAt, actor: decisionMaker ?? "unidentified", actorRole: "underwriter", finalDecision,
       reasonCodes: reasons, policyVersion: f("policyVersion") ?? undefined,
       summary: `Final decision: ${finalDecision} (${ACTION_LABEL[code]})${decisionMaker ? "" : " — decision maker not identified"}`,
@@ -95,7 +98,7 @@ export function mapLoanEvidence(evidence, ctx) {
   if (finalDecision && decidedAt && ausNorm) {
     const diverged = (ausNorm === "approve" && finalDecision === "declined") || ((ausNorm === "refer" || ausNorm === "ineligible") && finalDecision === "approved");
     if (diverged) {
-      add("human_override", { ausNorm, finalDecision, decidedAt }, {
+      add("human_override", { ausNorm, finalDecision, decidedAt, ...given({ ausResult, decisionMaker }) }, {
         occurredAt: decidedAt, actor: decisionMaker ?? "unidentified", actorRole: "underwriter",
         recommendation: ausResult, finalDecision,
         summary: ausNorm === "approve" ? `Declined despite AUS ${ausResult}` : `Approved after AUS ${ausResult} (manual underwriting)`,
@@ -107,8 +110,10 @@ export function mapLoanEvidence(evidence, ctx) {
   if (conditions.length) {
     const byStatus = {}; const byCategory = {};
     for (const c of conditions) { byStatus[c.status] = (byStatus[c.status] ?? 0) + 1; byCategory[c.category] = (byCategory[c.category] ?? 0) + 1; }
-    const at = conditions.map((c) => c.statusDate).filter(Boolean).sort().at(-1) ?? decidedAt ?? ctx.eventTime;
-    add("human_review", { byStatus, byCategory, at }, {
+    const dated = conditions.map((c) => c.statusDate).filter(Boolean).sort().at(-1) ?? decidedAt;
+    const at = dated ?? ctx.eventTime;
+    // The fetch time and the order Encompass lists conditions in are not facts about the loan, so they stay out of the id.
+    add("human_review", { byStatus: sorted(byStatus), byCategory: sorted(byCategory), at: dated }, {
       occurredAt: at, actor: decisionMaker ?? "unidentified", actorRole: "underwriter",
       summary: `Underwriting conditions: ${conditions.length} (${Object.entries(byStatus).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(", ")}); by category ${Object.entries(byCategory).map(([k, v]) => `${k} ${v}`).join(", ")}`,
     });
@@ -119,7 +124,7 @@ export function mapLoanEvidence(evidence, ctx) {
     const sentAt = dateOrNull(f("adverseNoticeSentAt"));
     if (sentAt) {
       const days = decidedAt ? Math.round((Date.parse(sentAt) - Date.parse(decidedAt)) / 86_400_000) : null;
-      add("adverse_action_notice", { sentAt, days }, {
+      add("adverse_action_notice", { sentAt, days, ...given({ reasons }) }, {
         occurredAt: sentAt, actor: "encompass", actorRole: "system", reasonCodes: reasons,
         summary: `Adverse action notice sent${days != null ? ` ${days} day(s) after the decision` : ""}`,
       });

@@ -74,6 +74,27 @@ await t("Kill switch: LT_ENCOMPASS_ENABLED=false stops queued jobs as well", asy
   try { assert.deepEqual(await runDueJobs({ tenant: "crfcu" }), [{ skipped: "connector disabled" }]); }
   finally { process.env.LT_ENCOMPASS_ENABLED = "true"; if (url) process.env.DATABASE_URL = url; }
 });
+await t("Encompass client: the timeout also covers a response body that stalls", async () => {
+  const { createClient } = await import("../server/encompass/client.js");
+  const stalled = createClient({ timeoutMs: 100, fetchImpl: async () => new Response(new ReadableStream({ start(ctl) { ctl.enqueue(new TextEncoder().encode("{")); } })) });
+  const outcome = await Promise.race([stalled.fetchLoanEvidence(randomUUID()).then(() => "ok", (e) => e), new Promise((r) => setTimeout(() => r("hung"), 1500))]);
+  assert.notEqual(outcome, "hung"); assert.equal(outcome.retryable, true); assert.match(outcome.message, /timeout/i);
+});
+await t("Mapping: corrected facts append a new event; an unchanged loan never does", async () => {
+  const { mapLoanEvidence } = await import("../server/encompass/mapping.js");
+  const { FIELD_MAP } = await import("../server/encompass/fields.js");
+  const base = { applicationDate: "2026-10-01", loanProduct: "FHA", ausSystem: "DU", ausRecommendation: "Approve/Eligible", ausRunAt: "2026-10-02", actionTaken: "3", actionDate: "2026-10-09", denialReasons: "1", policyVersion: "P-1", adverseNoticeSentAt: "2026-10-12" };
+  const ids = (over = {}, conditions = [], at = "2026-12-01T00:00:00Z") => mapLoanEvidence(
+    { fields: Object.fromEntries(Object.entries({ ...base, ...over }).map(([k, v]) => [FIELD_MAP[k].id, v])), milestones: [], conditions },
+    { subjectRef: "LP-aaaaaaa-bbbbbbb", receiptEventId: "r", tenant: "crfcu", now: Date.now(), eventTime: at, pseudonymizeUser: () => "UP" }).events.map((e) => e.eventId);
+  const added = (over) => { const before = ids(); return ids(over).filter((x) => !before.includes(x)).map((x) => x.split(":")[2]); };
+  assert.deepEqual(added({ policyVersion: "P-2" }), ["final_decision"]);
+  assert.deepEqual(added({ ausVersion: "DU 12" }), ["automated_recommendation"]);
+  assert.deepEqual(added({ loanProduct: "VA" }), ["application_received"]);
+  const cond = [{ status: "Open", category: "Income", statusDate: null }, { status: "Cleared", category: "Credit", statusDate: null }];
+  const undated = { actionTaken: null, actionDate: null };
+  assert.deepEqual(ids(undated, cond), ids(undated, [...cond].reverse(), "2026-12-02T00:00:00Z"));
+});
 
 // ---------- with a database
 if (process.env.DATABASE_URL) {
