@@ -157,6 +157,15 @@ await t("Data API: malformed parameters are client errors, not server errors", a
   assert.equal((await viaApi({ name: "ledgerEvents", q: "a\u0000" }, "compliance_officer")).status, 400);
   assert.equal((await viaApi({ name: "ledgerEvents", from: "1e300" }, "compliance_officer")).status, 200);
 });
+await t("Field encryption: altered ciphertext and shortened authentication tags are rejected", () => {
+  const token = keys.encryptField("free text", "crfcu|notes"); const p = token.split(".");
+  assert.equal(keys.decryptField(token, "crfcu|notes"), "free text");
+  assert.throws(() => keys.decryptField(token, "hcb|notes"));
+  const cut = (n) => [...p.slice(0, 4), Buffer.from(p[4], "base64url").subarray(0, n).toString("base64url")].join(".");
+  for (const n of [0, 4, 8, 12, 15]) assert.throws(() => keys.decryptField(cut(n), "crfcu|notes"), undefined, `${n}-byte tag accepted`);
+  const ct = Buffer.from(p[3], "base64url"); ct[0] ^= 1;
+  assert.throws(() => keys.decryptField([...p.slice(0, 3), ct.toString("base64url"), p[4]].join("."), "crfcu|notes"));
+});
 
 // ---------- analytics shown to users (bundled from source, because the page views do not export these directly)
 const { build } = await import("esbuild");
