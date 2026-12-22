@@ -69,7 +69,7 @@ Credit unions, community banks, independent mortgage lenders, consumer finance c
 
 - **Server-side, from Postgres:** the synthetic dataset (applications, decisions, AI events, alerts, complaints, incidents, reference data) is seeded into Postgres and read through `/api/data`. The read-only pages (Overview, Loan Decision Explorer and application detail, AI Activity Ledger, Human Oversight, Fair Lending, Adverse Action, Model Risk) are computed on the server with the same analytics and reconstruction code.
 - **In the browser, over database records:** workflows and actions (reviews, corrections, findings, incidents, policy and vendor changes, imports, simulator), PDF/CSV generation, permissions in the action layer. Actions are journaled in the browser and replayed over the records loaded from Postgres; server-computed pages do not include them yet.
-- **Functional server-side (stateless):** `/api/health`, `/api/schema`, `/api/ingest` (schema validation, role enforcement, hashing).
+- **Functional server-side:** `/api/health`, `/api/schema`, and `/api/ingest` (schema validation, role enforcement; stores events in the Postgres ledger with a tenant API key, validates only without one in demo mode).
 - **Simulated:** all external integrations and complaint sources; repayment outcomes; vendor documents; DLP feed.
 - **Planned:** real authentication/SSO, multi-user database, WORM storage and external hash anchoring, production connectors.
 
@@ -236,7 +236,7 @@ Regulatory references used for illustrative rules (confirm applicability with qu
 - Hash chains are tamper-evident, not immutable storage (no WORM or external anchoring yet).
 - The Encompass connector has only been exercised against the mock API, and its field map is a placeholder until an institution confirms its fields.
 - Statistics are descriptive/stratified with normal-approximation tests and no multiple-comparison adjustment; not regression-based disparate-impact analysis.
-- Adverse action timing is a simplified configurable rule (counteroffers, incomplete applications and other provisions not modeled).
+- Adverse action timing is a simplified configurable rule: it counts from the recorded decision, not from receipt of a completed application, so a late decision followed by a prompt notice is not flagged (counteroffers, incomplete applications and other provisions not modeled).
 - Model performance uses simulated outcomes; sandbox uses stored vendor scores rather than real challenger models.
 - The UI layer is type-checked during development with lightweight React shims; the domain layer is strictly type-checked.
 
