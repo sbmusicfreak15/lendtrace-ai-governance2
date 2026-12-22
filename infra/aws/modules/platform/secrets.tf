@@ -8,5 +8,5 @@ resource "aws_secretsmanager_secret" "master_key" {
   name                    = "${local.name}/lt-master-key"
   description             = "LT_MASTER_KEY. Losing it is permanent: see docs/INFRASTRUCTURE.md"
   kms_key_id              = aws_kms_key.this["data"].arn
-  recovery_window_in_days = 30
+  recovery_window_in_days = var.deletion_protection ? 30 : 0
 }

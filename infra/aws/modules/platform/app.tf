@@ -4,7 +4,7 @@
 resource "aws_ecr_repository" "app" {
   name                 = local.name
   image_tag_mutability = "IMMUTABLE"
-  force_delete         = false
+  force_delete         = !var.deletion_protection
 
   image_scanning_configuration {
     scan_on_push = true

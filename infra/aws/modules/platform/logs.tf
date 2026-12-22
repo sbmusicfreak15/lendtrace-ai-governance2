@@ -26,7 +26,7 @@ resource "aws_s3_bucket" "logs" {
   #checkov:skip=CKV_AWS_18:This is the bucket that receives access logs; logging it to itself would loop
   #checkov:skip=CKV_AWS_145:Load balancer logs can only be delivered to a bucket using S3-managed keys
   bucket        = "${local.name}-logs-${local.account_id}"
-  force_destroy = false
+  force_destroy = !var.deletion_protection
 }
 
 resource "aws_s3_bucket_versioning" "logs" {

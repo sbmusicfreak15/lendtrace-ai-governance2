@@ -154,7 +154,7 @@ variable "monthly_snapshots" {
 }
 
 variable "deletion_protection" {
-  description = "Blocks deletion of the database and the load balancer."
+  description = "Blocks deletion of the database and load balancer. false also lets terraform destroy remove stored files, images and the master key, with no final snapshot: dev only."
   type        = bool
   default     = true
 }

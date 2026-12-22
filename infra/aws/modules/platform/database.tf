@@ -86,7 +86,7 @@ resource "aws_rds_cluster" "main" {
   copy_tags_to_snapshot        = true
 
   deletion_protection       = var.deletion_protection
-  skip_final_snapshot       = false
+  skip_final_snapshot       = !var.deletion_protection
   final_snapshot_identifier = "${local.name}-final"
 
   enabled_cloudwatch_logs_exports = ["postgresql"]

@@ -7,7 +7,7 @@ resource "aws_s3_bucket" "evidence" {
   #checkov:skip=CKV2_AWS_62:Nothing needs to react to new evidence objects
   bucket              = "${local.name}-evidence-${local.account_id}"
   object_lock_enabled = true
-  force_destroy       = false
+  force_destroy       = !var.deletion_protection
 }
 
 resource "aws_s3_bucket_versioning" "evidence" {

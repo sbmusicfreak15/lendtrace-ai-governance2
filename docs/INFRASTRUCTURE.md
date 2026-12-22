@@ -53,7 +53,7 @@ The cost is that at least one container is always running, even with no traffic.
 | Who can do what? | One role per job. The running app's only AWS permission is adding evidence; it cannot read evidence back or delete it | `iam.tf` |
 | What stops common web attacks? | Firewall rules maintained by AWS for known exploits, SQL injection and bad addresses, plus a limit per caller | `alb.tf` |
 | What if a data center fails? | Containers and database instances run in more than one zone. The standby database takes over automatically | `app.tf`, `database.tf` |
-| Can you restore to a point in time? | Any second in the last 35 days, into a new database | `database.tf` |
+| Can you restore to a point in time? | Yes: any second in the last 35 days up to roughly the last 5 minutes, always into a new database | `database.tf` |
 | Can evidence be altered or deleted? | Object Lock blocks both for the retention period. See the limits below | `evidence.tf` |
 | What is logged, and for how long? | App, database, firewall, network and AWS account activity, for 400 days | `logs.tf` |
 | Who is told when something breaks? | Ten alarms go to one topic, including a ledger that fails verification and a verification job that has stopped running | `alarms.tf` |
@@ -129,9 +129,9 @@ Then copy `backend.tf.example` to `backend.tf`, fill in the names and run `terra
 | S3, image storage, monthly snapshots (a guess, not priced) | $2 | $2 | $5 |
 | **Total, rounded** | **about $105** | **about $190** | **about $475** |
 
-All three together come to roughly **$770 a month**. The quickest saving is to remove dev when nobody is using it.
+All three together come to roughly **$770 a month**. The quickest saving is to remove dev with `terraform destroy` when nobody is using it. Dev alone is set up to allow that; it deletes dev's data and master key for good.
 
-**Assumptions:** 730 hours a month; every production database instance at its minimum size of 1 unit all month, staging at 0.5; dev's database awake 40 hours; about 10 GB stored and 1 million requests in production; 10 GB of logs. If traffic keeps all three production database instances at 4 units instead of 1, production rises by about $790. A Business support plan, a penetration test and a SOC 2 audit are not included.
+**Assumptions:** 730 hours a month; every production database instance at its minimum size of 1 unit all month, staging at 0.5; dev's database awake 40 hours; about 10 GB stored and 1 million requests in production; 10 GB of logs. If traffic keeps all three production database instances at 4 units instead of 1, production rises by about $790. A paid AWS support plan, a penetration test and a SOC 2 audit are not included.
 
 **Prices used**
 
@@ -147,7 +147,7 @@ All three together come to roughly **$770 a month**. The quickest saving is to r
 | KMS key; secret | $1 per month; $0.40 per month | [KMS](https://aws.amazon.com/kms/pricing/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/) |
 | Logs; alarms; custom metrics | $0.50 per GB; $0.10 each; $0.30 each | [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) |
 
-All pages were last updated by AWS on December 16, 2026 and read December 19 to 22. Two changes are already known:
+All pages were last updated by AWS on December 16, 2026 and read December 21 to 22. Two changes are already known:
 - **The firewall gets cheaper.** From February 1, 2027, [AWS drops the per-ACL and per-rule charges](https://aws.amazon.com/blogs/security/introducing-aws-waf-simplified-pricing/) and bills about $7.30 a month per protected resource plus the same request price. Production's firewall would be about $8.
 - **Encryption keys get dearer.** Each of a key's first two yearly renewals [adds $1 a month](https://aws.amazon.com/kms/pricing/), so three keys rise from $3 to $9.
 
