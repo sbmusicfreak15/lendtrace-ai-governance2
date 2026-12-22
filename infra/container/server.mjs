@@ -19,15 +19,17 @@ const TYPES = {
 
 // ---------- vercel.json: headers and rewrites
 const vercel = JSON.parse(readFileSync(join(ROOT, "vercel.json"), "utf8"));
-// Supports what this repository uses: literal paths, ":name" segments and "(.*)". Anything else stops the start-up.
+// Supports what this repository uses: literal paths, ":name" segments, a final "/:name*" (the rest of the path, or
+// nothing) and "(.*)". Anything else stops the start-up.
 export function compileSource(source) {
-  const re = source.replace(/:[A-Za-z_]\w*|\(\.\*\)|[^:()*]+|./g, (t) => {
+  const rest = /\/:([A-Za-z_]\w*)\*$/.exec(source);
+  const re = (rest ? source.slice(0, rest.index) : source).replace(/:[A-Za-z_]\w*|\(\.\*\)|[^:()*]+|./g, (t) => {
     if (t === "(.*)") return "(?:.*)";
     if (/^:\w/.test(t)) return `(?<${t.slice(1)}>[^/]+)`;
     if (/^[^:()*]+$/.test(t) && !/[?+{}|\\]/.test(t)) return t.replace(/[.^$[\]]/g, "\\$&");
     throw new Error(`vercel.json pattern not supported outside Vercel: ${source}`);
   });
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}${rest ? `(?:/(?<${rest[1]}>.*))?` : ""}$`);
 }
 const headerRules = (vercel.headers ?? []).map((h) => ({ re: compileSource(h.source), headers: h.headers }));
 const rewrites = (vercel.rewrites ?? []).map((r) => ({ re: compileSource(r.source), destination: r.destination }));
@@ -36,7 +38,7 @@ function applyRewrites(url) {
   for (const r of rewrites) {
     const m = r.re.exec(url.pathname);
     if (!m) continue;
-    const target = new URL(r.destination.replace(/:([A-Za-z_]\w*)/g, (_, n) => encodeURIComponent(m.groups?.[n] ?? "")), "http://localhost");
+    const target = new URL(r.destination.replace(/:([A-Za-z_]\w*)\*?/g, (_, n) => encodeURIComponent(m.groups?.[n] ?? "")), "http://localhost");
     for (const [k, v] of url.searchParams) if (!target.searchParams.has(k)) target.searchParams.append(k, v);
     return target;
   }

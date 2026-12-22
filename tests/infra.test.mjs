@@ -23,7 +23,8 @@ await test("vercel.json patterns match as on Vercel, and unknown syntax is refus
   assert.equal(compileSource("/api/v1/:name").exec("/api/v1/events").groups.name, "events");
   assert.ok(!compileSource("/api/v1/:name").test("/api/v1/a/b"));
   assert.ok(!compileSource("/a.b").test("/axb"));
-  for (const bad of ["/x/:path*", "/(a|b)", "/x?"]) assert.throws(() => compileSource(bad), /not supported/);
+  const rest = compileSource("/v1/:p*"); assert.equal(rest.exec("/v1/events/a").groups.p, "events/a"); assert.ok(rest.test("/v1")); assert.ok(!rest.test("/v1x"));
+  for (const bad of ["/x/:path*/y", "/(a|b)", "/x?"]) assert.throws(() => compileSource(bad), /not supported/);
 });
 await test("every function in api/ is reachable, and nothing outside it is", () => {
   const walk = (d) => readdirSync(new URL("../" + d, import.meta.url), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(d + "/" + e.name) : [d + "/" + e.name]));
