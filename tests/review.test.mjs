@@ -13,6 +13,24 @@ const { setLogSink } = await import("../server/log.js");
 setLogSink(() => {});
 
 // ---------- without a database
+const { validateEvent, dedupeKey, SAMPLE_JSON } = await import("../shared/eventSchema.js");
+const event = (over = {}) => ({ eventId: "E-1", eventType: "compliance_ai_interaction", occurredAt: "2026-11-30T18:00:00Z", sourceSystem: "LOS", sourceRecordId: "1", actor: "EMP-1", actorRole: "system", department: "Lending", systemId: "AIS-005", ...over });
+await t("Ingest: names inherited from Object.prototype are not registered AI systems", () => {
+  for (const systemId of ["toString", "hasOwnProperty", "constructor"]) for (const modelVersion of [undefined, "1"])
+    assert.equal(validateEvent(event({ systemId, modelVersion })).ok, false, systemId);
+});
+await t("Ingest: unstorable characters, impossible dates, nested objects and oversized text are row errors", () => {
+  assert.equal(validateEvent(event()).ok, true);
+  for (const bad of [{ actor: "a\u0000b" }, { department: "x\ud800" }, { occurredAt: "0000-06-01T00:00:00Z" }, { occurredAt: "2026-02-30T00:00:00Z" }, { actor: { name: "Jane" } },
+    { reasonCodes: [{ applicant: "Jane Doe" }] }, { reasonCodes: ["R01\u0000"] }, { actor: "z".repeat(5000) }])
+    assert.equal(validateEvent(event(bad)).ok, false, JSON.stringify(bad).slice(0, 60));
+  assert.equal(validateEvent(event({ summary: "Line one\nline two — résumé 🙂", reasonCodes: ["R01", "R02"] })).ok, true);
+  assert.deepEqual(SAMPLE_JSON.map((e) => validateEvent(e).ok), [true, true, false, false]);
+});
+await t("Ingest: the same eventId from two source systems is two events", () => {
+  assert.notEqual(dedupeKey({ sourceSystem: "LOS", eventId: "1" }), dedupeKey({ sourceSystem: "AUS", eventId: "1" }));
+  assert.notEqual(dedupeKey({ sourceSystem: "A|B", sourceRecordId: "C", type: "t" }), dedupeKey({ sourceSystem: "A", sourceRecordId: "B|C", type: "t" }));
+});
 
 // ---------- with a database
 if (process.env.DATABASE_URL) {
