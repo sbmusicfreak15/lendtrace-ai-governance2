@@ -10,5 +10,6 @@ import signin from "./signin.js";
 import analysis from "./analysis.js";
 import ops from "./ops.js";
 import publicApi from "./publicApi.js";
+import review from "./review.js";
 
-export const TRACK_CHECKS = [auth, actions, signin, analysis, ops, publicApi];
+export const TRACK_CHECKS = [auth, actions, signin, analysis, ops, publicApi, review];
