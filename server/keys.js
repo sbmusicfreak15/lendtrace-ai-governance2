@@ -58,7 +58,8 @@ export function decryptField(token, aad) {
   const parts = String(token).split(".");
   if (parts.length !== 5 || parts[0] !== "v1" || !/^[a-z0-9]{1,8}$/.test(parts[1])) throw new Error("malformed ciphertext");
   const [, kid, iv, ct, tag] = parts;
-  const d = createDecipheriv("aes-256-gcm", deriveKey("field:" + kid), fromB64u(iv));
+  // Without a fixed length Node accepts tags cut down to 4 bytes, which are easy to forge.
+  const d = createDecipheriv("aes-256-gcm", deriveKey("field:" + kid), fromB64u(iv), { authTagLength: 16 });
   d.setAAD(Buffer.from(String(aad), "utf8"));
   d.setAuthTag(fromB64u(tag));
   return Buffer.concat([d.update(fromB64u(ct)), d.final()]).toString("utf8");

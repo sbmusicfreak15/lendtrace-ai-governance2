@@ -15,13 +15,12 @@ function shim(res) {
 createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   if (url.pathname.startsWith("/api/")) {
-    const name = url.pathname.slice(5).replace(/[^a-z]/g, "");
-    try {
-      const mod = await import(`../api/${name}.js`);
-      let body = ""; for await (const ch of req) body += ch;
-      try { req.body = body ? JSON.parse(body) : undefined; } catch { req.body = body; }
-      return mod.default(req, shim(res));
-    } catch (e) { res.statusCode = 404; return res.end(JSON.stringify({ error: "not_found" })); }
+    const name = url.pathname.slice(5);
+    if (!/^[a-z-]+(\/[a-z-]+)?$/.test(name)) { res.statusCode = 404; return res.end(JSON.stringify({ error: "not_found" })); }
+    let mod;
+    try { mod = await import(`../api/${name}.js`); }
+    catch { res.statusCode = 404; return res.end(JSON.stringify({ error: "not_found" })); }
+    return mod.default(req, shim(res)); // handlers read the raw body themselves, as on Vercel
   }
   let p = normalize(join("dist", url.pathname === "/" ? "index.html" : url.pathname));
   if (!p.startsWith("dist")) { res.statusCode = 403; return res.end(); }

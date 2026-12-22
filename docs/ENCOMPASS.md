@@ -47,7 +47,7 @@ SELECT lt.create_api_key('acme_cu', 'reader', 'Acme dashboard');
 
 ## 4. Subscribe to webhooks *(Developer Connect, institution)*
 - **Endpoint:** create a subscription for resource **Loan**, events `update` (and `create` if wanted), pointing to `https://<your-domain>/api/encompass/webhook`.
-- **Signing key:** record the subscription id and signing key in `LT_ENCOMPASS_SIGNING_KEYS` and in `lt.encompass_instances.subscription_id`.
+- **Signing key:** record the subscription id and signing key in `LT_ENCOMPASS_SIGNING_KEYS` and in `lt.encompass_instances.subscription_id`. Notifications are refused until both are set.
 - **Limits:** ICE caps subscriptions at 25 per lender and attributes at 50 per subscription.
 
 ## 5. Test before go-live

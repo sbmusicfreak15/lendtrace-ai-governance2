@@ -12,6 +12,7 @@ const EVENT_PAGE = 4000;
 const LOAN_PAGE = 2000;
 export const PAGE_SIZES = Object.freeze({ events: EVENT_PAGE, loans: LOAN_PAGE });
 
+const VERIFICATION_TTL_MS = 60_000; // a repeated "Run verification" re-reads the stored records at most this often
 const cache = new Map(); // tenant -> { digest, state, monitoring?, verification? }
 
 export class DatasetError extends Error {
@@ -52,8 +53,17 @@ export function makeDataset({ withTenant = realWithTenant, domain }) {
     provenance: r.provenance, coverage: r.coverage,
   }));
 
+  // Concurrent requests for the same work share one run. Without this, a few simultaneous visitors on a cold instance
+  // each loaded the whole dataset and exhausted the three-connection pool.
+  const running = new Map();
+  const once = (key, fn) => {
+    if (!running.has(key)) running.set(key, fn().finally(() => running.delete(key)));
+    return running.get(key);
+  };
+
   /** The tenant's state for server views (cached per seed digest). */
-  async function state(tenant) {
+  const state = (tenant) => once("state:" + tenant, () => loadState(tenant));
+  async function loadState(tenant) {
     const m = await meta(tenant);
     const hit = cache.get(tenant);
     if (hit && hit.digest === m.digest) return hit;
@@ -117,17 +127,24 @@ export function makeDataset({ withTenant = realWithTenant, domain }) {
     return h ? { count: Number(h.seq), headHash: h.hash } : { count: 0, headHash: "0".repeat(64) };
   }
 
-  /** Recomputes every stored event hash and chain link (cached per seed digest). */
-  async function verification(tenant) {
+  /**
+   * Recomputes every stored event hash and chain link from the records as they are now. The result is reused for a
+   * minute, not for the life of the instance, so an alteration cannot hide behind an earlier clean result. The number
+   * of records is compared with the count recorded at seeding: the chain alone cannot show that its end was removed.
+   */
+  const verification = (tenant) => once("verify:" + tenant, async () => {
     const entry = await state(tenant);
-    if (!entry.verification) {
+    if (!entry.verification || Date.now() - entry.verification.at >= VERIFICATION_TTL_MS) {
       const { count } = await ledgerHead(tenant);
       const all = [];
       for (let lo = 1; lo <= count; lo += EVENT_PAGE) all.push(...await eventDocs(tenant, "seq BETWEEN $1 AND $2", [lo, lo + EVENT_PAGE - 1]));
-      entry.verification = { ...domain.verifyEvents(all), at: Date.now() };
+      const v = domain.verifyEvents(all);
+      const expected = entry.meta.counts.ds_ai_events;
+      if (expected != null && all.length !== expected) v.failures.push({ id: `${all.length} of ${expected} records`, seq: all.length + 1, kind: "record_count_mismatch" });
+      entry.verification = { ...v, at: Date.now() };
     }
     return entry.verification;
-  }
+  });
 
   // ---------- snapshot parts for the browser store (actions stay in the browser journal until Day 3)
   async function snapshotCore(tenant) {

@@ -29,6 +29,8 @@ function reply(res, status, body) {
 const str = (v, max = 80) => (typeof v === "string" ? v.slice(0, max) : Array.isArray(v) ? String(v[0] ?? "").slice(0, max) : "");
 const page = (v) => { const n = Number.parseInt(str(v, 6), 10); return Number.isFinite(n) && n >= 0 && n < 1000 ? n : null; };
 
+const timeMs = (v) => { const n = Number(v); return n > 0 && n <= 8.64e15 ? n : 0; }; // the range of a JavaScript date
+
 /** Validates the request context. Exported for tests. */
 export function requestContext(req, cfg = config()) {
   if (!cfg.demoMode) return { error: [401, "authentication_required", "The dataset API is available in demo mode only until SSO is added."] };
@@ -37,6 +39,8 @@ export function requestContext(req, cfg = config()) {
   if (!domain.DEMO_TENANTS.includes(tenant)) return { error: [400, "unknown_tenant", "tenant must be one of the synthetic demo tenants"] };
   const role = str(req.headers?.["x-lt-role"], 40);
   if (!domain.isRole(role)) return { error: [400, "invalid_role", "x-lt-role must name a demo role"] };
+  // Control characters are never valid here, and Postgres rejects NUL with an error.
+  if (Object.values(q).flat().some((v) => /[\u0000-\u001f\u007f]/.test(String(v)))) return { error: [400, "invalid_parameter", "Parameters may not contain control characters"] };
   const params = {};
   for (const [k, v] of Object.entries(q)) if (!["op", "name", "tenant", "part", "page"].includes(k)) params[k] = str(v, 120);
   return { tenant, role, access: domain.accessFor(role), op: str(q.op, 20), name: str(q.name, 40), part: str(q.part, 20), page: page(q.page), params };
@@ -58,13 +62,13 @@ async function view(d, ctx) {
     }
     case "loanCompare": { const v = domain.loanCompareView(s, str(p.id, 40), p, a); return v ? [200, v] : [404, { error: "not_found" }]; }
     case "ledgerEvents": {
-      const f = { from: Number(p.from) || 0, type: p.type, system: p.system, provenance: p.provenance, dept: p.dept, flag: p.flag, ai: p.ai === "1", q: (p.q ?? "").trim() };
+      const f = { from: timeMs(p.from), type: p.type, system: p.system, provenance: p.provenance, dept: p.dept, flag: p.flag, ai: p.ai === "1", q: (p.q ?? "").trim() };
       const pg = Math.max(0, Math.min(10000, Number.parseInt(p.pg ?? "0", 10) || 0));
       const [list, head] = await Promise.all([d.ledgerQuery(tenant, f, { limit: 30, offset: pg * 30 }), d.ledgerHead(tenant)]);
       return [200, { total: list.total, page: pg, pageSize: 30, events: list.events.map((e) => ({ ...e, ok: domain.verifyOne(e) })), head }];
     }
     case "ledgerExport": {
-      const f = { from: Number(p.from) || 0, type: p.type, system: p.system, provenance: p.provenance, dept: p.dept, flag: p.flag, ai: p.ai === "1", q: (p.q ?? "").trim() };
+      const f = { from: timeMs(p.from), type: p.type, system: p.system, provenance: p.provenance, dept: p.dept, flag: p.flag, ai: p.ai === "1", q: (p.q ?? "").trim() };
       const list = await d.ledgerQuery(tenant, f, { limit: 5000, offset: 0 });
       return [200, { total: list.total, limit: 5000, rows: list.events.map(domain.ledgerExportRow) }];
     }
@@ -75,7 +79,7 @@ async function view(d, ctx) {
     case "coverage": return [200, domain.coverageView(s, p)];
     case "verify": return [200, { ...(await d.verification(tenant)), by: str(p.user, 20) }];
     case "oversight": return [200, domain.oversightView(s, p)];
-    case "fairness": return [200, domain.fairnessView(s, p, a)];
+    case "fairness": { const v = domain.fairnessView(s, p, a); return [v.error ? 422 : 200, v]; }
     case "adverse": return [200, domain.adverseView(s, p)];
     case "modelRisk": return [200, domain.modelRiskView(s, p)];
     case "sandbox": return [200, domain.sandboxView(s, p)];

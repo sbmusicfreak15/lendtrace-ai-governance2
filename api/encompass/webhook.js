@@ -3,7 +3,7 @@
 // (idempotent on eventId), queues a fetch-back job and acknowledges within milliseconds. The loan itself is fetched
 // afterwards from the Encompass API by the worker; the notification is treated as a notice only.
 import { LIMITS } from "../../server/config.js";
-import { HttpError, newRequestId, readRawBody, requireJsonContentType, send, waitUntil } from "../../server/http.js";
+import { HttpError, clientIp, newRequestId, readRawBody, requireJsonContentType, send, waitUntil } from "../../server/http.js";
 import { handleNotification } from "../../server/encompass/webhook.js";
 import { runDueJobs, webhookDeps } from "../../server/encompass/connector.js";
 import { log } from "../../server/log.js";
@@ -14,7 +14,7 @@ export default async function handler(req, res) {
   try {
     requireJsonContentType(req);
     const rawBody = await readRawBody(req, LIMITS.webhookBodyBytes);
-    const out = await handleNotification({ rawBody, headers: req.headers, requestId }, webhookDeps());
+    const out = await handleNotification({ rawBody, headers: req.headers, requestId, clientIp: clientIp(req) }, webhookDeps());
     send(res, out.status, out.body, out.headers ?? {});
     if (out.status === 202 && out.tenant) {
       // Process after acknowledging. Without waitUntil the queue is drained by the worker endpoint/cron instead.

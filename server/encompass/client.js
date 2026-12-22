@@ -31,13 +31,17 @@ export function loanPath(loanGuid, suffix) {
   return `/encompass/v3/loans/${encodeURIComponent(id)}${suffix}`;
 }
 
-async function readBounded(resp, maxBytes) {
+// aborted rejects when the call's timeout fires, so a response body that stalls cannot hold the function open.
+async function readBounded(resp, maxBytes, aborted) {
   const len = Number(resp.headers.get("content-length"));
   if (Number.isFinite(len) && len > maxBytes) throw new UpstreamError(502, "Upstream response too large", { retryable: false });
   if (!resp.body) return "";
   const reader = resp.body.getReader(); const chunks = []; let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    let part;
+    try { part = await Promise.race([reader.read(), aborted]); }
+    catch (e) { reader.cancel().catch(() => {}); throw e; }
+    const { done, value } = part;
     if (done) break;
     size += value.length;
     if (size > maxBytes) { await reader.cancel().catch(() => {}); throw new UpstreamError(502, "Upstream response too large", { retryable: false }); }
@@ -57,8 +61,10 @@ export function createClient({ fetchImpl = globalThis.fetch, now = () => Date.no
   async function call(method, path, { body, form, token } = {}) {
     const url = assertAllowedUrl(base + path).toString();
     const ac = new AbortController();
+    const aborted = new Promise((_, reject) => ac.signal.addEventListener("abort", () => reject(new DOMException("timeout", "AbortError")), { once: true }));
+    aborted.catch(() => {});
     const timer = setTimeout(() => ac.abort(), timeoutMs);
-    let resp;
+    let resp; let text;
     try {
       const headers = { accept: "application/json" };
       let payload;
@@ -66,11 +72,11 @@ export function createClient({ fetchImpl = globalThis.fetch, now = () => Date.no
       else if (body !== undefined) { headers["content-type"] = "application/json"; payload = JSON.stringify(body); }
       if (token) headers.authorization = `Bearer ${token}`;
       resp = await fetchImpl(url, { method, headers, body: payload, redirect: "error", signal: ac.signal });
+      text = await readBounded(resp, LIMITS.apiResponseBytes, aborted); // the timeout covers the body as well as the headers
     } catch (e) {
-      if (e instanceof SsrfError) throw e;
+      if (e instanceof SsrfError || e instanceof UpstreamError) throw e;
       throw new UpstreamError(0, e?.name === "AbortError" ? "Upstream timeout" : "Upstream connection failed", { retryable: true });
     } finally { clearTimeout(timer); }
-    const text = await readBounded(resp, LIMITS.apiResponseBytes);
     if (resp.status >= 300) {
       const retryable = resp.status === 429 || resp.status >= 500;
       throw new UpstreamError(resp.status, `Upstream HTTP ${resp.status}`, { retryable });

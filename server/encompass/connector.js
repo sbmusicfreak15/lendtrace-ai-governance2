@@ -63,6 +63,8 @@ export function workerDeps(client = encompassClient()) {
 
 // Drains due jobs within a time budget. Tenants are processed one at a time, each in its own RLS context.
 export async function runDueJobs({ tenant = null, maxJobs = 10, budgetMs = 8000 } = {}) {
+  // The deployment kill switch stops queued work too, not only new notifications.
+  if (!config().encompass.enabledByEnv) return [{ skipped: "connector disabled" }];
   const started = Date.now();
   const tenants = tenant ? [tenant] : await withRole("ingest", async (c) => (await c.query("SELECT t FROM lt.due_job_tenants() AS t")).rows.map((r) => r.t));
   const deps = workerDeps();
@@ -87,7 +89,7 @@ export async function reconcile({ hours = 24, tenant: onlyTenant = null } = {}) 
   let missing = 0, known = 0, skipped = 0;
   for (const e of history) {
     const inst = await lookupInstance(e.instanceId);
-    if (!inst || inst.is_mock !== (cfg.mode === "mock")) { skipped++; continue; }
+    if (!inst || inst.is_mock !== (cfg.mode === "mock") || (cfg.mode === "live" && e.instanceId !== cfg.instanceId)) { skipped++; continue; }
     const tenant = inst.tenant_id;
     if (onlyTenant && tenant !== onlyTenant) { skipped++; continue; }
     if (!(await connectorEnabled(tenant))) { skipped++; continue; }
