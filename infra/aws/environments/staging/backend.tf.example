@@ -1,0 +1,12 @@
+# Remote state for staging. Copy to backend.tf after creating the bucket and key by hand in the staging account
+# (docs/INFRASTRUCTURE.md, "Remote state"). State can contain sensitive values: never commit it.
+terraform {
+  backend "s3" {
+    bucket       = "REPLACE-WITH-STATE-BUCKET"
+    key          = "lendtrace/staging/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    kms_key_id   = "alias/REPLACE-WITH-STATE-KEY"
+    use_lockfile = true # stops two people applying at once
+  }
+}
