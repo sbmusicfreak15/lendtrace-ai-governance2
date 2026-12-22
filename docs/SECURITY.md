@@ -168,6 +168,9 @@ Branch protection and Dependabot alerts are repository settings the owner turns 
 
 ## 6. What remains before production
 
+A design for the hosting side (private network, managed keys, separate migration credentials, write-once storage, alarms) is in
+[INFRASTRUCTURE.md](INFRASTRUCTURE.md). It is Terraform code that has not been deployed, so every item below is still open.
+
 | Area | Needed |
 |---|---|
 | Keys | Managed KMS with envelope encryption, separate keys per purpose and tenant, documented rotation (the field-key id rotation path exists) |
