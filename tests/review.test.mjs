@@ -32,6 +32,49 @@ await t("Ingest: the same eventId from two source systems is two events", () => 
   assert.notEqual(dedupeKey({ sourceSystem: "A|B", sourceRecordId: "C", type: "t" }), dedupeKey({ sourceSystem: "A", sourceRecordId: "B|C", type: "t" }));
 });
 
+const { handleNotification } = await import("../server/encompass/webhook.js");
+const { computeSignature } = await import("../server/encompass/signature.js");
+const keys = await import("../server/keys.js");
+const { config } = await import("../server/config.js");
+const LIVE_KEY = "review-signing-key-0001";
+function webhook({ instances = {}, over = {}, input = {} } = {}) {
+  const audits = []; const jobs = []; const hits = new Map();
+  const deps = {
+    config: { ...config().encompass, mode: "live", instanceId: "BE-A" }, signingKeysFor: (s) => (s === "sub-a" ? [LIVE_KEY] : []),
+    lookupInstance: async (id) => instances[id] ?? null, connectorEnabled: async () => true,
+    rateLimit: async (b, limit) => { hits.set(b, (hits.get(b) ?? 0) + 1); return hits.get(b) <= limit; },
+    pseudonymize: keys.pseudonymize, encrypt: keys.encryptField, audit: async (r) => { audits.push(r); },
+    recordAndEnqueue: async (r) => { jobs.push(r); return { duplicate: false, jobId: 1 }; }, ...over,
+  };
+  const send = (instanceId, headers = {}) => {
+    const rawBody = Buffer.from(JSON.stringify({ eventId: randomUUID(), eventTime: new Date().toISOString(), eventType: "change", meta: { userId: "u", instanceId, resourceId: randomUUID(), resourceType: "Loan" } }));
+    return handleNotification({ rawBody, headers: { "elli-signature": computeSignature(rawBody, LIVE_KEY), "elli-subscriptionid": "sub-a", "elli-environment": "prod", ...headers }, ...input }, deps);
+  };
+  return { send, audits, jobs };
+}
+const instance = (tenant_id, subscription_id) => ({ tenant_id, environment: "prod", subscription_id, is_mock: false });
+await t("Webhook: one lender's signing key cannot sign for an instance registered without a subscription", async () => {
+  const w = webhook({ instances: { "BE-A": instance("tenant_b", null) } });
+  assert.equal((await w.send("BE-A")).status, 403); assert.equal(w.jobs.length, 0);
+});
+await t("Webhook: in live mode only the instance the credentials belong to is accepted", async () => {
+  const w = webhook({ instances: { "BE-A": instance("tenant_a", "sub-a"), "BE-C": instance("tenant_c", "sub-a") } });
+  assert.equal((await w.send("BE-A")).status, 202);
+  assert.equal((await w.send("BE-C")).status, 403); assert.deepEqual(w.jobs.map((j) => j.tenant), ["tenant_a"]);
+});
+await t("Webhook: unsigned requests cannot fill the audit table", async () => {
+  const w = webhook({ input: { clientIp: "203.0.113.9" } });
+  for (let i = 0; i < 200; i++) assert.equal((await w.send("BE-A", { "elli-signature": undefined })).status, 401);
+  assert.ok(w.audits.length > 0 && w.audits.length <= 30, `${w.audits.length} audit rows from 200 unsigned requests`);
+});
+await t("Kill switch: LT_ENCOMPASS_ENABLED=false stops queued jobs as well", async () => {
+  const { runDueJobs } = await import("../server/encompass/connector.js");
+  const url = process.env.DATABASE_URL; delete process.env.DATABASE_URL; process.env.LT_ENCOMPASS_ENABLED = "false";
+  // Without a database this can only return if it stops before touching the queue.
+  try { assert.deepEqual(await runDueJobs({ tenant: "crfcu" }), [{ skipped: "connector disabled" }]); }
+  finally { process.env.LT_ENCOMPASS_ENABLED = "true"; if (url) process.env.DATABASE_URL = url; }
+});
+
 // ---------- with a database
 if (process.env.DATABASE_URL) {
   const { ownerClient } = await import("../server/db.js");
