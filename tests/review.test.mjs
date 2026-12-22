@@ -96,6 +96,68 @@ await t("Mapping: corrected facts append a new event; an unchanged loan never do
   assert.deepEqual(ids(undated, cond), ids(undated, [...cond].reverse(), "2026-12-02T00:00:00Z"));
 });
 
+const domain = await import("../server/generated/domain.mjs");
+const { createHandler } = await import("../api/data.js");
+const { makeDataset } = await import("../server/dataset.js");
+const base = domain.buildBase("hcb");
+// An in-memory stand-in for withTenant() that serves the tables makeDataset() reads.
+function memoryDataset(events) {
+  const stats = { queries: 0 };
+  const loans = base.loans.map((l, ord) => ({ ...domain.splitLoan(l), ord }));
+  const query = async (sql, params = []) => {
+    stats.queries++;
+    await new Promise((r) => setTimeout(r, 5));
+    if (sql.includes("lt.ds_meta")) return { rows: [{ generator_version: "t", content_sha256: "d", counts: { ds_ai_events: base.events.length }, seeded_at: "t" }] };
+    if (sql.includes("lt.ds_reference")) return { rows: [{ kind: "thresholds", doc: base.thresholds }, { kind: "meta", doc: { tamperedIds: [] } }] };
+    if (sql.includes("lt.ds_applications")) return { rows: loans.map((l) => ({ a: l.application, d: l.decision })) };
+    if (sql.includes("lt.ds_monitoring")) return { rows: base.loans.map((l) => ({ loan_id: l.id, cohort: l.mon.cohort, age_band: l.mon.ageBand, sex: l.mon.sex })) };
+    if (sql.includes("ORDER BY seq DESC LIMIT 1")) return { rows: [{ seq: events.at(-1).seq, hash: events.at(-1).hash }] };
+    if (sql.includes("seq BETWEEN")) return { rows: events.filter((e) => e.seq >= params[0] && e.seq <= params[1]).map((doc) => ({ doc })) };
+    if (sql.includes("lt.ds_overrides")) return { rows: base.overrides.map((doc) => ({ doc })) };
+    return { rows: [] };
+  };
+  const dataset = makeDataset({ domain, withTenant: async (_role, _tenant, fn) => fn({ query }) });
+  dataset._cache.clear();
+  return { dataset, stats };
+}
+const hcbEvents = base.events.map((e) => ({ ...e }));
+await t("Dataset: concurrent cold requests share one load", async () => {
+  const one = memoryDataset(hcbEvents); await one.dataset.state("hcb");
+  const many = memoryDataset(hcbEvents); await Promise.all(Array.from({ length: 10 }, () => many.dataset.state("hcb")));
+  assert.equal(many.stats.queries, one.stats.queries);
+});
+await t("Dataset verification: removed newest records are reported", async () => {
+  const clean = await memoryDataset(hcbEvents).dataset.verification("hcb");
+  const cut = await memoryDataset(hcbEvents.slice(0, -50)).dataset.verification("hcb");
+  assert.ok(!clean.failures.some((f) => f.kind === "record_count_mismatch"));
+  assert.ok(cut.failures.some((f) => f.kind === "record_count_mismatch"), "50 removed events went unreported");
+});
+await t("Dataset verification: a later alteration is found by a warm instance", async () => {
+  const events = hcbEvents.map((e) => ({ ...e })); const { dataset } = memoryDataset(events);
+  const before = (await dataset.verification("hcb")).failures.length;
+  events[100].summary = "altered"; const now = Date.now; Date.now = () => now() + 61_000;
+  try { assert.equal((await dataset.verification("hcb")).failures.length, before + 1); } finally { Date.now = now; }
+});
+const viaApi = (() => {
+  const { dataset } = memoryDataset(hcbEvents);
+  const h = createHandler({ dataset: () => dataset, limiter: async () => true, cfg: () => ({ demoMode: true }) });
+  return async (query, role) => { let body = ""; const res = { setHeader() {}, end(x) { body = x; } }; await h({ method: "GET", query: { op: "view", tenant: "hcb", ...query }, headers: { "x-lt-role": role } }, res); return { status: res.statusCode, body: JSON.parse(body) }; };
+})();
+await t("Data API: roles limited to aggregates cannot single out one applicant's monitoring data", async () => {
+  const day = (l) => new Date(l.appAt).toISOString().slice(0, 10);
+  const decided = base.loans.filter((l) => !["pending", "withdrawn"].includes(l.final));
+  const alone = decided.find((l) => decided.filter((x) => day(x) === day(l) && x.product === l.product && x.branch === l.branch).length === 1);
+  const q = { name: "fairness", attr: "sex", from: day(alone), to: day(alone), product: alone.product, branch: alone.branch };
+  const narrow = await viaApi(q, "risk_manager");
+  assert.equal(narrow.status, 422); assert.equal(narrow.body.fin, undefined);
+  assert.equal((await viaApi(q, "compliance_officer")).status, 200, "roles with loan-level access are unaffected");
+  for (const attr of ["cohort", "sex", "ageBand"]) assert.equal((await viaApi({ name: "fairness", attr }, "executive")).status, 200, attr);
+});
+await t("Data API: malformed parameters are client errors, not server errors", async () => {
+  assert.equal((await viaApi({ name: "ledgerEvents", q: "a\u0000" }, "compliance_officer")).status, 400);
+  assert.equal((await viaApi({ name: "ledgerEvents", from: "1e300" }, "compliance_officer")).status, 200);
+});
+
 // ---------- with a database
 if (process.env.DATABASE_URL) {
   const { ownerClient } = await import("../server/db.js");

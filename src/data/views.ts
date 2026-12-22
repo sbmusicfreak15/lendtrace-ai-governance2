@@ -3,7 +3,7 @@
 // (non-finite numbers are encoded by the endpoint), trimmed to what the page renders.
 // Access rules live here too so they are unit-testable without a database.
 
-import { DAY, DEMO_NOW, mean, monthKey } from "../lib/core";
+import { DAY, DEMO_NOW, countBy, mean, monthKey } from "../lib/core";
 import { can, routeAccess } from "./permissions";
 import { EMPLOYEES, MODEL_VERSIONS, ROLES, REASON_CODES } from "./reference";
 import {
@@ -209,6 +209,11 @@ const ATTRS: Attr[] = ["cohort", "ageBand", "sex"];
 const METRIC_IDS: Metric[] = ["approval", "denial", "apr", "processing", "docs", "override", "exception", "counteroffer"];
 const CONTROLS: Control[] = ["none", "product", "score", "product_score", "product_score_dti"];
 
+// Smallest group shown to roles that may see aggregates but not loan-level monitoring data. Without a floor, filtering
+// to one day, branch and product turned an "aggregate" into one applicant's cohort, sex or age band. This does not stop
+// someone comparing two overlapping selections; see docs/SECURITY.md.
+export const MIN_AGGREGATE_GROUP = 5;
+
 /** s must carry monitoring data (withMonitoring). Loan-level monitoring values are returned only to protected roles. */
 export function fairnessView(s: State, p: Record<string, string>, a: Access) {
   const attr: Attr = ATTRS.includes(p.attr as Attr) ? (p.attr as Attr) : "cohort";
@@ -221,10 +226,16 @@ export function fairnessView(s: State, p: Record<string, string>, a: Access) {
   const th = s.thresholds;
   const ai = fairness(s, { loans, attr, metric, stage: "ai", control, ref, th });
   const fin = fairness(s, { loans, attr, metric, stage: "final", control, ref, th });
+  if (!a.prot) {
+    const sizes = Object.values(countBy(loans.filter(decided), (l) => l.mon[attr])).concat(ai.groups.map((g) => g.n), fin.groups.map((g) => g.n)).filter((n) => n > 0);
+    if (sizes.some((n) => n < MIN_AGGREGATE_GROUP) || new Set(loans.filter(decided).map((l) => l.mon[attr])).size === 1)
+      return { error: "selection_too_small", reason: `This selection has a group of fewer than ${MIN_AGGREGATE_GROUP} applications, which could reveal an individual's monitoring data. Widen the filters.` };
+  }
   const trend = fairnessTrend(s, loans, attr, metric, (stage === "ai" ? "ai" : "final") as Stage);
   const reasonsRaw = reasonDistribution(loans, attr);
   const totals = Object.fromEntries(GROUPS[attr].map((g) => [g, loans.filter((l) => l.final === "declined" && l.mon[attr] === g).length]));
-  const reasons = Object.entries(reasonsRaw).sort().map(([code, m]) => ({ code, text: REASON_CODES[code], shares: Object.fromEntries(GROUPS[attr].map((g) => [g, (m[g] || 0) / Math.max(1, totals[g])])) }));
+  const reasons = Object.entries(reasonsRaw).sort().map(([code, m]) => ({ code, text: REASON_CODES[code], shares: Object.fromEntries(GROUPS[attr].map((g) => [g, !a.prot && totals[g] < MIN_AGGREGATE_GROUP ? NaN : (m[g] || 0) / Math.max(1, totals[g])])) }));
+  if (!a.prot) for (const r of trend) for (const g of GROUPS[attr]) delete r[g + "_n"];
   const pairs = p.tab === "pairs" && a.prot ? divergentPairs(s, loans, 40).map((x) => ({ a: x.a, b: x.b, dScore: x.dScore, dDti: x.dDti })) : [];
   const pairIds = new Set(pairs.flatMap((x) => [x.a.id, x.b.id]));
   return {
