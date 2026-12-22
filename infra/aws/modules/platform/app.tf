@@ -206,8 +206,8 @@ resource "aws_appautoscaling_policy" "web_cpu" {
 # ---------------------------------------------------------------- scheduled jobs (replace the Vercel cron jobs)
 locals {
   schedules = {
-    worker    = var.worker_schedule
-    reconcile = var.reconcile_schedule
+    worker    = { when = var.worker_schedule, enabled = true }
+    reconcile = { when = var.reconcile_schedule, enabled = var.encompass_enabled } # fails if the connector is off
   }
 }
 
@@ -216,9 +216,9 @@ resource "aws_scheduler_schedule" "job" {
 
   name                         = "${local.name}-${each.key}"
   description                  = "Runs the ${each.key} job in a one-off container"
-  schedule_expression          = each.value
+  schedule_expression          = each.value.when
   schedule_expression_timezone = "UTC"
-  state                        = var.app_count > 0 ? "ENABLED" : "DISABLED"
+  state                        = var.app_count > 0 && each.value.enabled ? "ENABLED" : "DISABLED"
   kms_key_arn                  = aws_kms_key.this["data"].arn
 
   flexible_time_window {

@@ -1,0 +1,75 @@
+# Checks the AWS blueprint in infra/ whenever it changes. It never signs in to AWS, plans or applies:
+# there are no cloud credentials in this repository. Actions are pinned to full commit SHAs.
+name: Terraform
+
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TERRAFORM_VERSION: "1.17.3"
+  CHECKOV_VERSION: "3.4.15"
+
+jobs:
+  validate:
+    name: Validate (${{ matrix.environment }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, staging, production]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Formatting
+        run: terraform fmt -check -recursive -diff infra/aws
+
+      - name: Initialize without a backend
+        run: terraform -chdir="infra/aws/environments/${{ matrix.environment }}" init -backend=false
+
+      - name: Validate
+        run: terraform -chdir="infra/aws/environments/${{ matrix.environment }}" validate
+
+  security-scan:
+    name: Terraform security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      # Every accepted finding is a checkov:skip comment with its reason, next to the resource it concerns.
+      - name: Scan with checkov
+        run: |
+          python -m pip install --disable-pip-version-check "checkov==${CHECKOV_VERSION}"
+          checkov --directory infra --framework terraform dockerfile --compact --quiet --skip-download
