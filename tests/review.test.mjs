@@ -166,6 +166,19 @@ await t("Field encryption: altered ciphertext and shortened authentication tags 
   const ct = Buffer.from(p[3], "base64url"); ct[0] ^= 1;
   assert.throws(() => keys.decryptField([...p.slice(0, 3), ct.toString("base64url"), p[4]].join("."), "crfcu|notes"));
 });
+await t("Local server: POST bodies and nested routes reach the API functions", async () => {
+  const { spawn } = await import("node:child_process");
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const env = { ...process.env, PORT: String(port), LT_DEMO_MODE: "on" }; delete env.DATABASE_URL;
+  const child = spawn(process.execPath, ["scripts/serve.mjs"], { env, stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise((r) => child.stdout.once("data", r));
+    const r = await fetch(`http://127.0.0.1:${port}/api/ingest`, { method: "POST", headers: { "content-type": "application/json", "x-lendtrace-role": "integration" }, body: JSON.stringify({ events: [event()] }) });
+    assert.equal(r.status, 202); assert.equal((await r.json()).accepted, 1);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/encompass/webhook`)).status, 405);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/%2e%2e/server/db`)).status, 404);
+  } finally { child.kill(); }
+});
 
 // ---------- analytics shown to users (bundled from source, because the page views do not export these directly)
 const { build } = await import("esbuild");
