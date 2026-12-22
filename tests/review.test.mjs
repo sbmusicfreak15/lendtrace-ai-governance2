@@ -176,7 +176,7 @@ await t("Local server: POST bodies and nested routes reach the API functions", a
     const r = await fetch(`http://127.0.0.1:${port}/api/ingest`, { method: "POST", headers: { "content-type": "application/json", "x-lendtrace-role": "integration" }, body: JSON.stringify({ events: [event()] }) });
     assert.equal(r.status, 202); assert.equal((await r.json()).accepted, 1);
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/encompass/webhook`)).status, 405);
-    assert.equal((await fetch(`http://127.0.0.1:${port}/api/%2e%2e/server/db`)).status, 404);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/encompass%2fwebhook`)).status, 404);
   } finally { child.kill(); }
 });
 
