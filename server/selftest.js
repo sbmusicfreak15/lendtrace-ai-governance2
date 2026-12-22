@@ -15,6 +15,7 @@ import { assertAllowedUrl } from "./encompass/client.js";
 import { makeDataset } from "./dataset.js";
 import { digestOf } from "./seedPlan.js";
 import * as domain from "./generated/domain.mjs";
+import { TRACK_CHECKS } from "./selftest/index.js";
 
 const DS_TABLES = ["ds_meta", "ds_reference", "ds_applications", "ds_decisions", "ds_monitoring", "ds_overrides", "ds_notices", "ds_ai_events", "ds_alerts", "ds_complaints", "ds_incidents"];
 const DS_APP_TABLES = DS_TABLES.filter((t) => t !== "ds_monitoring");
@@ -296,6 +297,11 @@ export async function runSelftest() {
       await as(c, "owner", null);
       return { ok: out.every((x) => x.ok), detail: out.map((x) => `${x.tenant}: stored ${x.s ?? "none"} (${x.v ?? "-"}) vs generated ${x.d}`).join("; ") };
     });
+
+    for (const run of TRACK_CHECKS) {
+      try { await run({ check, c, as, attempt, inRollback }); }
+      catch (e) { record("Track checks", false, "threw: " + String(e.message).slice(0, 200)); await c.query("ROLLBACK").catch(() => {}); }
+    }
 
     await c.end().catch(() => {});
   }
